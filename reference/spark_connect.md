@@ -78,6 +78,6 @@ released.
 con <- spark_connect()
 con
 #> <zuspark_connection> sc://127.0.0.1:15002 (Spark 4.2.1)
-#>   session: 1f0d4cfe-d37f-4348-80d7-bc69ee2df75c
+#>   session: 5f1eeb7f-53a3-460f-b4af-6bfb50379b6d
 spark_disconnect(con)
 ```
