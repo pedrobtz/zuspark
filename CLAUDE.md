@@ -247,3 +247,10 @@ reattach test, and runs the live tests, because R CMD check never touches
 a network. Stage 2 is the first `full` stage; the stages marked `full`
 are listed in `.agents/roadmap.md`.
 What a change runs and what the CI labels do is in the shared `ci.md` rules.
+
+Main is checked weekly: `R-CMD-check.yaml`, `coverage.yaml`,
+`assurance.yaml`, `live.yaml` run on Sundays between 22:13 and 22:28 UTC,
+five minutes apart, in the package's own slot of the portfolio's weekend
+window. The `schedule:` triggers were removed on 2026-11-15, while the
+repository was private and Actions minutes were metered, and restored on
+2026-12-22 now that it is public.
