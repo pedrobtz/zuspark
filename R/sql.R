@@ -44,10 +44,26 @@ spark_sql <- function(con, sql) {
       "The server answered a SQL command without a SqlCommandResult."
     )
   }
-  # A command's rows, already computed, as one Arrow IPC stream. Anything
-  # else is a plan to execute: the query's own relation, or a cached result.
-  if (!is.null(relation$local_relation)) {
+  # Spark 4.2.1's handleSqlCommand answers with one of two relations: a
+  # command's rows, already computed, as one Arrow IPC stream, or the
+  # query's own relation echoed back unexecuted (design §7.3). Any other
+  # kind, or none, is not a plan zuspark knows it can run (#154).
+  kind <- setdiff(names(relation), "common")
+  if (identical(kind, "local_relation")) {
     return(read_command_rows(relation$local_relation$data))
+  }
+  if (!identical(kind, "sql")) {
+    zuspark_abort(
+      "zuspark_protocol_error",
+      sprintf(
+        "The server answered a SQL command with %s, not a query or a command's rows.",
+        if (length(kind)) {
+          sprintf("a `%s` relation", paste(kind, collapse = "`, `"))
+        } else {
+          "an empty relation"
+        }
+      )
+    )
   }
   new_query(con, sql, relation)
 }

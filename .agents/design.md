@@ -561,6 +561,14 @@ one `SqlCommandResult`, in one of two forms:
    `ExecutePlan` with `Plan{root = <that relation>}` and reads
    `ArrowBatch` responses until `ResultComplete`.
 
+*Decided 2026-12-23 (#154):* those two forms are all `spark_sql()`
+accepts. A `SqlCommandResult` whose relation is empty, or of any other
+kind, the cached kinds included, is a `zuspark_protocol_error` rather
+than a `zuspark_query` that fails only when collected. Read at `v4.2.1`,
+`handleSqlCommand` sets `local_relation` or echoes the input relation,
+which zuspark always sends as `sql`; a cached kind is accepted once a
+server is seen sending one and its plan is run live.
+
 This is PySpark's behaviour (`session.py`: `execute_command()`, then
 `DataFrame(CachedRelation(sql_command_result))`), so a `zuspark_query`
 is to `spark_sql()` what a lazy `DataFrame` is to `spark.sql()`.

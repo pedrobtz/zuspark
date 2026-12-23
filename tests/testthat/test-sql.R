@@ -213,3 +213,38 @@ test_that("each batch's row_count is checked against its rows, on every path (#1
     close_connection(con)
   }
 })
+
+test_that("a SqlCommandResult holds a query's relation or a command's rows, nothing else (#154)", {
+  with_relation <- function(relation) {
+    list(`3` = function(messages) {
+      edit_response(messages, which_response(messages, "sql_command_result"), function(x) {
+        x$sql_command_result$relation <- relation
+        x
+      })
+    })
+  }
+  # Spark 4.2.1's handleSqlCommand sends `sql` or `local_relation` only.
+  refused <- list(
+    empty = list(),
+    common_only = list(common = list(plan_id = 1)),
+    unknown = list(range = list(start = 0, end = 3, step = 1)),
+    cached_remote = list(cached_remote_relation = list(relation_id = "r1")),
+    cached_local = list(cached_local_relation = list(hash = "abc"))
+  )
+  for (name in names(refused)) {
+    local_replay("sql-query", responses = with_relation(refused[[name]]))
+    con <- replay_connect("sql-query")
+    expect_error(spark_sql(con, query_sql()), class = "zuspark_protocol_error", label = name)
+    close_connection(con)
+  }
+
+  # RelationCommon beside the relation is no reason to refuse it.
+  relation <- decode_stream_fixture("sql-query", 3)[[1]]$sql_command_result$relation
+  relation$common <- list(plan_id = 1)
+  local_replay("sql-query", responses = with_relation(relation))
+  con <- replay_connect("sql-query")
+  q <- spark_sql(con, query_sql())
+  expect_s3_class(q, "zuspark_query")
+  expect_identical(q$relation$sql$query, query_sql())
+  close_connection(con)
+})
