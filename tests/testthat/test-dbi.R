@@ -476,12 +476,14 @@ test_that("latin1 text is quoted as UTF-8 outside a UTF-8 locale (#133)", {
     }
   }
   # Bytes this locale can't read are refused rather than quoted as <c3>.
-  # (Windows' R keeps UTF-8 as its native encoding whatever LC_CTYPE says,
-  # so there the bytes are readable, and are quoted as UTF-8.)
+  # Where the locale reads the bytes after all (Windows' C locale is a
+  # single-byte code page, and its R may stay UTF-8), they are quoted as
+  # the locale reads them, in UTF-8.
   native <- rawToChar(as.raw(c(0x63, 0xc3, 0xa9)))
-  if (l10n_info()[["UTF-8"]]) {
-    expect_identical(charToRaw(spark_quote_string(native)), as.raw(c(0x27, 0x63, 0xc3, 0xa9, 0x27)))
-    expect_identical(charToRaw(spark_quote_identifier(native)), as.raw(c(0x60, 0x63, 0xc3, 0xa9, 0x60)))
+  as_read <- iconv(native, "", "UTF-8")
+  if (!is.na(as_read)) {
+    expect_identical(charToRaw(spark_quote_string(native)), c(as.raw(0x27), charToRaw(as_read), as.raw(0x27)))
+    expect_identical(charToRaw(spark_quote_identifier(native)), c(as.raw(0x60), charToRaw(as_read), as.raw(0x60)))
   } else {
     expect_error(spark_quote_string(native), class = "zuspark_error")
     expect_error(spark_quote_identifier(native), class = "zuspark_error")
