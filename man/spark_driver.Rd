@@ -35,6 +35,11 @@ literals, which suits small tables: they warn above
 a temporary view of the session. Spark has no transactions, so
 \code{dbBegin()} is an error, and it does not report rows affected, so
 \code{dbExecute()} returns \code{NA}.
+
+Strings are quoted with Spark's backslash escapes, and a \code{$} in them is
+written as \verb{\\u0024}, so that Spark's variable substitution (\verb{$\{name\}},
+on by default) cannot rewrite them; an identifier containing \verb{$\{} is an
+error.
 }
 \examples{
 \dontshow{if (nzchar(Sys.getenv("SPARK_REMOTE")) && requireNamespace("DBI", quietly = TRUE)) withAutoprint(\{ # examplesIf}

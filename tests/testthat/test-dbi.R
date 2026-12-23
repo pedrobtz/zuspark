@@ -171,3 +171,58 @@ test_that("loading zuspark does not load dbplyr", {
   out <- system2(rscript, c("-e", shQuote(script)), stdout = TRUE, stderr = FALSE)
   expect_identical(utils::tail(out, 1), "FALSE")
 })
+
+# Spark substitutes ${name}, ${env:NAME} and ${system:name} in the text of
+# a statement before parsing it (spark.sql.variable.substitute, on by
+# default), even inside a string literal: an unset name becomes "". A `$`
+# in a string literal is written as \u0024, which the parser turns back
+# into `$` after substitution has run; identifiers take no escapes, so a
+# `${` in one is refused.
+dollar_strings <- c(
+  "${x}", "price ${amount}", "$${x}", "${env:HOME}", "${system:java.version}",
+  "${spark.app.name}", "a$b", "$", "back\\${x}", "it's ${x}"
+)
+
+test_that("a `$` in a string literal is written as \\u0024, out of reach of variable substitution (#124)", {
+  expect_identical(
+    spark_quote_string(dollar_strings),
+    c(
+      "'\\u0024{x}'", "'price \\u0024{amount}'", "'\\u0024\\u0024{x}'", "'\\u0024{env:HOME}'",
+      "'\\u0024{system:java.version}'", "'\\u0024{spark.app.name}'", "'a\\u0024b'", "'\\u0024'",
+      "'back\\\\\\u0024{x}'", "'it\\'s \\u0024{x}'"
+    )
+  )
+  expect_false(any(grepl("$", spark_literals(dollar_strings), fixed = TRUE)))
+  expect_false(any(grepl("$", spark_literals(factor(dollar_strings)), fixed = TRUE)))
+})
+
+test_that("an identifier with `${` is refused, and a lone `$` is kept (#124)", {
+  for (name in c("${x}", "${spark.app.name}", "a${b", "$${x}")) {
+    expect_error(spark_quote_identifier(name), class = "zuspark_error")
+  }
+  expect_identical(spark_quote_identifier(c("$x", "a$", "{x}")), c("`$x`", "`a$`", "`{x}`"))
+  expect_error(spark_values_select(data.frame(`${x}` = 1, check.names = FALSE)), class = "zuspark_error")
+})
+
+test_that("DBI sends `$` in strings as \\u0024 and refuses `${` in identifiers (#124)", {
+  skip_if_not_installed("DBI")
+  calls <- local_replay("sql-command")
+  con <- DBI::dbConnect(spark_driver(), con = replay_connect("sql-command"))
+  sent_sql <- function(n) calls$requests[[n]]$plan$command$sql_command$input$sql$query
+
+  DBI::dbAppendTable(con, "t", data.frame(s = c("price ${amount}", "${env:HOME}")))
+  expect_identical(
+    sent_sql(3),
+    "INSERT INTO `t` (`s`) SELECT * FROM VALUES (CAST('price \\u0024{amount}' AS STRING)), (CAST('\\u0024{env:HOME}' AS STRING)) AS t(`s`)"
+  )
+  DBI::dbGetQuery(con, paste(
+    "SELECT", DBI::dbQuoteString(con, "${spark.app.name}"), "AS a,", DBI::dbQuoteLiteral(con, "$${x}"), "AS b"
+  ))
+  expect_identical(sent_sql(5), "SELECT '\\u0024{spark.app.name}' AS a, CAST('\\u0024\\u0024{x}' AS STRING) AS b")
+
+  expect_error(DBI::dbQuoteIdentifier(con, "${spark.app.name}"), class = "zuspark_error")
+  expect_error(DBI::dbQuoteIdentifier(con, DBI::Id(schema = "s", table = "${x}")), class = "zuspark_error")
+  expect_error(DBI::dbAppendTable(con, "${x}", data.frame(s = "a")), class = "zuspark_error")
+  expect_error(DBI::dbAppendTable(con, "t", data.frame(`${x}` = "a", check.names = FALSE)), class = "zuspark_error")
+  expect_identical(sum(calls$methods == "ExecutePlan"), 2L)
+})

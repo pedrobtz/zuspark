@@ -102,3 +102,39 @@ test_that("live: copy_to() overwrites a permanent table", {
   p <- dplyr::copy_to(con, data.frame(x = 4:5), "zuspark_live_copy", temporary = FALSE, overwrite = TRUE)
   expect_identical(sort(dplyr::pull(p, x)), 4:5)
 })
+
+# Strings Spark's variable substitution would rewrite (#124), with quotes
+# and backslashes around them.
+live_awkward_strings <- c(
+  "${x}", "price ${amount}", "$${x}", "${env:HOME}", "${system:java.version}",
+  "${spark.app.name}", "back\\${x}", "a$b", "it's ${x}", "back\\slash", "C:\\new\\table"
+)
+
+test_that("live: `$` survives Spark's variable substitution, and `${` identifiers are refused (#124)", {
+  con <- local_live_dbi()
+  s <- live_awkward_strings
+  df <- data.frame(i = seq_along(s), s = s, stringsAsFactors = FALSE)
+  DBI::dbWriteTable(con, "zuspark_live_dollar", df, temporary = TRUE, overwrite = TRUE)
+  back <- DBI::dbReadTable(con, "zuspark_live_dollar")
+  expect_identical(back$s[order(back$i)], s)
+
+  withr::defer(DBI::dbRemoveTable(con, "zuspark_live_dollar_t", fail_if_missing = FALSE))
+  DBI::dbRemoveTable(con, "zuspark_live_dollar_t", fail_if_missing = FALSE)
+  DBI::dbWriteTable(con, "zuspark_live_dollar_t", df[0, ])
+  DBI::dbAppendTable(con, "zuspark_live_dollar_t", df)
+  back <- DBI::dbReadTable(con, "zuspark_live_dollar_t")
+  expect_identical(back$s[order(back$i)], s)
+
+  for (x in s) {
+    got <- DBI::dbGetQuery(con, paste(
+      "SELECT", DBI::dbQuoteString(con, x), "AS a,", DBI::dbQuoteLiteral(con, x), "AS b"
+    ))
+    expect_identical(got$a, x)
+    expect_identical(got$b, x)
+  }
+  for (name in c("$x", "a$", "{x}")) {
+    sql <- paste("SELECT 1 AS", DBI::dbQuoteIdentifier(con, name))
+    expect_identical(names(DBI::dbGetQuery(con, sql)), name)
+  }
+  expect_error(DBI::dbQuoteIdentifier(con, "${spark.app.name}"), class = "zuspark_error")
+})

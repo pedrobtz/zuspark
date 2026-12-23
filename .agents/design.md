@@ -937,6 +937,11 @@ any of them.
   retried with `lossy = "allow"`, so that dbplyr can read a table's
   columns (`WHERE 0 = 1`) when it has `DECIMAL`s. Checked by a critical
   review with DBItest against Spark 4.2.1 before merging.
+  *Decided 2026-12-23 (#124):* a `$` in a string literal is written as
+  `\u0024` and an identifier containing `${` is refused, because Spark
+  substitutes `${…}` in the statement's text before parsing it
+  (`spark.sql.variable.substitute`, on by default) and identifiers take no
+  escapes.
 - **D6 (C).** Results are `zuarrow` handles first and data frames
   second; `spark_collect()` is `arrow_to_r()` over `spark_fetch()`.
 - **D7 (C).** Server floor 3.5.0. Spark 3.4 lacks `Interrupt` and

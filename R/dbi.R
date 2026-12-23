@@ -33,6 +33,11 @@
 #' `dbBegin()` is an error, and it does not report rows affected, so
 #' `dbExecute()` returns `NA`.
 #'
+#' Strings are quoted with Spark's backslash escapes, and a `$` in them is
+#' written as `\u0024`, so that Spark's variable substitution (`${name}`,
+#' on by default) cannot rewrite them; an identifier containing `${` is an
+#' error.
+#'
 #' @return A `ZusparkDriver` object.
 #' @export
 #' @examplesIf nzchar(Sys.getenv("SPARK_REMOTE")) && requireNamespace("DBI", quietly = TRUE)
@@ -67,6 +72,12 @@ dbi_lossy <- function(lossy = NULL) lossy %||% getOption("zuspark.lossy", "error
 # Spark SQL's quoting: identifiers in backticks, strings in single quotes
 # with backslash escapes (spark.sql.parser.escapedStringLiterals is off by
 # default, so a backslash escapes and '' would be two literals).
+#
+# Spark substitutes ${name}, ${env:NAME} and ${system:name} in a
+# statement's text before parsing it (spark.sql.variable.substitute, on by
+# default), inside literals too (#124). So a string's `$` is written as
+# \u0024, which the parser turns back into `$` after substitution has run.
+# Identifiers take no escapes: one with `${` is refused.
 spark_quote_identifier <- function(x) {
   if (!length(x)) {
     return(character())
@@ -74,13 +85,22 @@ spark_quote_identifier <- function(x) {
   if (anyNA(x)) {
     zuspark_abort("zuspark_error", "An identifier can't be NA.")
   }
+  if (any(grepl("${", x, fixed = TRUE))) {
+    zuspark_abort(
+      "zuspark_error",
+      "An identifier can't contain `${`: Spark would substitute a variable for it."
+    )
+  }
   paste0("`", gsub("`", "``", x, fixed = TRUE), "`")
 }
 spark_quote_string <- function(x) {
   if (!length(x)) {
     return(character())
   }
-  out <- paste0("'", gsub("'", "\\'", gsub("\\", "\\\\", x, fixed = TRUE), fixed = TRUE), "'")
+  text <- gsub("\\", "\\\\", x, fixed = TRUE)
+  text <- gsub("'", "\\'", text, fixed = TRUE)
+  text <- gsub("$", "\\u0024", text, fixed = TRUE)
+  out <- paste0("'", text, "'")
   out[is.na(x)] <- "NULL"
   out
 }
