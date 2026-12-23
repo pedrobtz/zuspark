@@ -1,7 +1,7 @@
 # DBItest, the DBI specification's own tests (#111), for test-dbitest.R,
 # which runs them through the fake server (helper-fake-spark.R) in R CMD
-# check, and test-live-dbitest.R, which runs against Spark the cases only
-# Spark can answer.
+# check. The cases only Spark can answer (dbitest_live_cases()) wait on
+# a live run that passes, #167.
 
 # The cases zuspark skips, each a DBItest case name or a pattern of them
 # (as DBItest's `skip` reads it, so a numbered suffix matches too), with
@@ -29,7 +29,7 @@ dbitest_skips <- c(
 # The cases the fake cannot answer, with why: it holds no tables, and
 # evaluates only DBItest's trivial queries (a list of numbers, a UNION ALL
 # of them, none of their rows), so it cannot judge SQL, types or quoting
-# round trips. test-live-dbitest.R runs these against Spark.
+# round trips. A live run of these against Spark is #167.
 dbitest_live_only <- c(
   "data_(?!type_).*" = "Spark's types: the fake has numbers only",
   "data_type_(driver|connection)" = "Spark's types: the fake has numbers only",

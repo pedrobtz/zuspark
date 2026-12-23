@@ -2,7 +2,7 @@
 # server (helper-fake-spark.R), so that it runs in R CMD check. Every case
 # of DBItest's suites but Arrow runs here, except those dbitest_skips
 # names (helper-dbitest.R), each with its reason, and those only Spark can
-# answer (dbitest_live_only), which test-live-dbitest.R runs. The oracle is
+# answer (dbitest_live_only), whose live run is #167. The oracle is
 # DBItest's own expectations.
 
 test_that("zuspark passes DBItest's cases that need no SQL evaluated (#111)", {

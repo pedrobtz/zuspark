@@ -1060,8 +1060,9 @@ the error it carried.
   any order (`helper-fake-spark.R`), because the lifecycle cases (stale
   results, closed and invalid connections, clearing twice) need no SQL
   evaluated and must not wait on a live job. The cases only Spark can
-  answer (types, quoting round trips, tables) run live, with
-  `zuspark.lossy = "allow"` since Spark reads `1.5` as a DECIMAL. The
+  answer (types, quoting round trips, tables) are to run live, with
+  `zuspark.lossy = "allow"` since Spark reads `1.5` as a DECIMAL; their
+  first live run failed 40 cases, and the live test waits on #167. The
   Arrow suite is not run: DBI's Arrow methods are DBI's defaults over
   `dbSendQuery()`, and zuspark's Arrow route is `spark_fetch()` (D6).
   Each skipped case has its reason in `helper-dbitest.R`, from D5, D10
