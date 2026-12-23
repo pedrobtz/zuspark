@@ -98,6 +98,6 @@ child's view.
 con <- spark_connect()
 con
 #> <zuspark_connection> sc://127.0.0.1:15002 (Spark 4.2.1)
-#>   session: 0d1afc80-51b4-4bb7-a1ba-012eea3c8f0a
+#>   session: 8e19edd1-052b-41c8-a8b1-d0aba0c8b31e
 spark_disconnect(con)
 ```

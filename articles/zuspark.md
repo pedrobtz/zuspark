@@ -23,7 +23,7 @@ listens on port 15002; this article runs against one.
 con <- spark_connect()
 con
 #> <zuspark_connection> sc://127.0.0.1:15002 (Spark 4.2.1)
-#>   session: ce5683fc-221b-46e4-bb44-6f39025e0849
+#>   session: 02c49142-b9da-433c-8301-be7f3c76a924
 spark_version(con)
 #> [1] "4.2.1"
 ```
