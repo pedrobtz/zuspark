@@ -1,4 +1,4 @@
-# zuspark (development version)
+# zuspark 0.1.0
 
 * `spark_connect()` opens a session on a Spark Connect server from an
   `sc://` connection string, by default `SPARK_REMOTE`, with PySpark's
