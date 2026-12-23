@@ -885,6 +885,11 @@ sent as given, however small; zuspark adopts no floor of its own. zugrpc
 sends at least `1n` as `grpc-timeout`, and a call it cannot finish in
 time is its `DEADLINE_EXCEEDED`, a `zuspark_rpc_error`. Reason: one rule,
 zugrpc's, for what a sub-millisecond budget does.
+*2026-12-23 (#147):* the `Interrupt` sent after an R interrupt, and the
+release-all after it, are cleanup too: each takes `min(deadline, 5)`
+seconds, so Ctrl-C against a server that stopped answering returns in
+about ten seconds rather than twice the connection's budget.
+`spark_interrupt()` is the user's own call and keeps `deadline`.
 
 *From zugrpc, 2026-11-05:* a deadline is seconds or a `POSIXct`. On a
 stream it is checked before each read, so a server that stalls

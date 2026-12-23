@@ -44,7 +44,8 @@
 #' @param deadline A positive number of seconds that each call other than
 #'   a query may take, counted afresh for each call. The default is 30. A
 #'   date-time is refused. The best-effort calls zuspark makes to clean up,
-#'   the releases of a result, take at most 5 seconds.
+#'   the releases of a result and the interrupt after an R interrupt, take
+#'   at most 5 seconds.
 #'
 #' @return `spark_connect()` returns a `zuspark_connection`.
 #'   `spark_disconnect()` returns `TRUE` invisibly, also when the server
@@ -719,8 +720,9 @@ check_deadline <- function(deadline) {
 }
 
 # The deadline of a call made to clean up, best effort, whose failure the
-# caller never sees: a release. 5 s, as the finaliser's, or the
-# connection's own when that is shorter (#139).
+# caller never sees: a release, or the Interrupt after an R interrupt. 5 s,
+# as the finaliser's, or the connection's own when that is shorter (#139,
+# #147).
 cleanup_deadline <- function(con) {
   min(con$deadline, 5)
 }

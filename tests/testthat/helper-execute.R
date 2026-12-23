@@ -78,12 +78,14 @@ complete_after <- function(k) {
 # calls in order, an element being NULL for the recorded answer, a raw
 # vector, or a function of the recorded bytes that may signal instead.
 # Interrupt is answered with the operation it names. Returns an
-# environment of `methods`, `requests` (decoded, enums as names) and
+# environment of `methods`, `requests` (decoded, enums as names),
+# `deadlines` (what the transport was given, NULL for none) and
 # `cancelled`, the number of cancel() calls on its streams.
 script_execution <- function(con, streams, releases = list()) {
   state <- new.env(parent = emptyenv())
   state$methods <- character()
   state$requests <- list()
+  state$deadlines <- list()
   state$cancelled <- 0L
   streamed <- 0L
   released <- 0L
@@ -91,6 +93,7 @@ script_execution <- function(con, streams, releases = list()) {
     state$methods <- c(state$methods, method)
     request <- zuproto::proto_decode(bytes, request_types[[method]], spark_pool(), enums = "character")
     state$requests[[length(state$requests) + 1L]] <- request
+    state$deadlines[length(state$deadlines) + 1L] <- list(deadline)
     switch(method,
       ExecutePlan = ,
       ReattachExecute = {

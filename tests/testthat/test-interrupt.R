@@ -178,3 +178,42 @@ test_that("an interrupt at any read of a running execution interrupts its operat
   expect_identical(srv$methods, c("ExecutePlan", "ReleaseExecute"))
   close_connection(con)
 })
+
+test_that("after an interrupt, the Interrupt call and the release take a short deadline (#147)", {
+  recorded <- query_messages()
+  cut <- list(grpc_transport_condition())
+  # An interrupt on the first stream, on a reattach, and during an inline
+  # release; with the default deadline, and with one under 5 s.
+  sites <- list(
+    execute_read = list(list(c(recorded[1:3], list(r_interrupt()))), list()),
+    reattach_read = list(list(c(recorded[1:3], cut), c(recorded[4:5], list(grpc_interrupt()))), list()),
+    inline_release = list(list(batch_copies(20)), list(function(bytes) stop(r_interrupt())))
+  )
+  for (d in c(30, 2)) {
+    for (site in names(sites)) {
+      label <- sprintf("%s, deadline %s", site, d)
+      local_replay("sql-query")
+      con <- replay_connect("sql-query", deadline = d)
+      q <- spark_sql(con, query_sql())
+      srv <- script_execution(con, sites[[site]][[1]], releases = sites[[site]][[2]])
+      expect_error(spark_collect(q), class = "zuspark_interrupt_error")
+      after <- seq_along(srv$methods) >= match("Interrupt", srv$methods)
+      expect_identical(srv$methods[after], c("Interrupt", "ReleaseExecute"), label = label)
+      expect_identical(srv$deadlines[after], list(min(d, 5), min(d, 5)), label = label)
+      close_connection(con)
+    }
+  }
+
+  # spark_interrupt() is the user's own call, not a cleanup: it keeps the
+  # connection's deadline.
+  local_replay("connect")
+  con <- replay_connect("connect", deadline = 30)
+  seen <- NULL
+  con$transport <- function(con, method, bytes, deadline, streaming = FALSE) {
+    seen <<- deadline
+    interrupt_response(con, character())
+  }
+  spark_interrupt(con)
+  expect_identical(seen, 30)
+  close_connection(con)
+})

@@ -45,7 +45,8 @@ strings. A name may be given only once, in any case.}
 \item{deadline}{A positive number of seconds that each call other than
 a query may take, counted afresh for each call. The default is 30. A
 date-time is refused. The best-effort calls zuspark makes to clean up,
-the releases of a result, take at most 5 seconds.}
+the releases of a result and the interrupt after an R interrupt, take
+at most 5 seconds.}
 
 \item{con}{A \code{zuspark_connection}.}
 
