@@ -78,12 +78,11 @@ parse_url_params <- function(text) {
   if (!nzchar(text)) {
     return(params)
   }
-  for (p in strsplit(text, ";", fixed = TRUE)[[1L]]) {
-    kv <- strsplit(p, "=", fixed = TRUE)[[1L]]
-    # strsplit() drops a trailing empty piece; "key=" is still a pair.
-    if (endsWith(p, "=") && length(kv) == 1L) {
-      kv <- c(kv, "")
-    }
+  # PySpark's split(";") and split("="), which keep empty pieces:
+  # strsplit() drops a trailing one, so "a=1;" would be one parameter and
+  # "token=abc=" a pair (#129). A pair has exactly one '='.
+  for (p in split_keep_empty(text, ";")) {
+    kv <- split_keep_empty(p, "=")
     if (length(kv) != 2L) {
       url_abort(
         "parameter",
@@ -99,9 +98,23 @@ parse_url_params <- function(text) {
         )
       )
     }
+    # PySpark keeps an empty name, which no header can have.
+    if (!nzchar(kv[[1L]])) {
+      url_abort(
+        "parameter",
+        "A parameter has an empty name: write it as 'key=value'."
+      )
+    }
     params[[kv[[1L]]]] <- url_decode(kv[[1L]], kv[[2L]])
   }
   params
+}
+
+# Python's str.split(sep): every piece, empty ones included, so that
+# "a;" is two pieces and "" one.
+split_keep_empty <- function(text, sep) {
+  pieces <- strsplit(paste0(text, sep, "x"), sep, fixed = TRUE)[[1L]]
+  pieces[-length(pieces)]
 }
 
 # Percent-decodes a parameter's value. utils::URLdecode() turns an invalid

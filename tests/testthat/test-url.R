@@ -113,6 +113,24 @@ test_that("a parameter with two equal signs is not a key-value pair", {
   expect_error(parse_spark_url("sc://h/;a=b=c"), "Parameter 'a' ", class = "zuspark_url_error")
 })
 
+test_that("a parameter is a pair only with exactly one '=', as PySpark splits it (#129)", {
+  # PySpark's p.split("=") and len(kv) != 2, run on DefaultChannelBuilder
+  # 4.2.1: any value with '=' is refused, so 'token=abc=' and
+  # 'token=abc==' get the same answer, and so does an empty piece.
+  for (bad in c("k=a=", "k=a==", "k==", "token=abc=", "token=abc==", "a=1;", ";a=1", "a=1;;b=2")) {
+    err <- condition_of(parse_spark_url(paste0("sc://h/;", bad)))
+    expect_s3_class(err, "zuspark_url_error")
+    expect_identical(err$part, "parameter", label = bad)
+  }
+  expect_identical(parse_spark_url("sc://h/;k=")$headers, c(k = ""))
+  expect_identical(parse_spark_url("sc://h/;k=a%3D")$headers, c(k = "a="))
+  # PySpark takes '=v' as a parameter with an empty name; no header can
+  # have one, so zuspark refuses it.
+  expect_error(parse_spark_url("sc://h/;=v"), class = "zuspark_url_error")
+  # `...` percent-encodes '=', so a padded token given there is kept.
+  expect_identical(parse_spark_url(append_url_params("sc://h", list(token = "abc=")))$token, "abc=")
+})
+
 test_that("parse errors never print the token", {
   # A base64 token with padding has '=' in it.
   err <- tryCatch(parse_spark_url("sc://host/;token=c2VjcmV0=="), error = identity)

@@ -457,7 +457,12 @@ connection, a query) drops user information before the host and shows
 other reserved parameters stay readable. *2026-12-23 (#128):* `...` goes
 before a `?` or `#` in the string, which the parser drops, so a token
 given there is never lost with it; a name in `...` with `;`, `=`, `/`,
-`?` or `#` is refused, since names are written as given.
+`?` or `#` is refused, since names are written as given. *2026-12-23
+(#129):* a parameter is a pair only with exactly one `=`, as PySpark's
+`split("=")` has it, so a value holding `=` must be written `%3D`
+(`...` does that); an empty piece, such as after a trailing `;`, is
+refused as PySpark refuses it, and an empty name is refused too, which
+PySpark keeps, because no header can have one.
 
 ### 7.2 Sessions
 
