@@ -130,6 +130,11 @@ number_text <- function(x) {
         }
       }
       exponent <- as.integer(sub("^.*e", "", sprintf("%.*e", digits - 1L, a)))
+      if (exponent > digits - 1L) {
+        # An integer with more digits than significant ones: its exact
+        # value, which Windows' printf does not give past 17 digits.
+        return(paste0(if (v < 0) "-", exact_integer_text(a)))
+      }
       text <- sprintf("%.*f", max(0L, digits - 1L - exponent), v)
       if (grepl(".", text, fixed = TRUE)) {
         text <- sub("\\.?0+$", "", text)
@@ -138,6 +143,43 @@ number_text <- function(x) {
     },
     character(1),
     USE.NAMES = FALSE
+  )
+}
+
+# The exact decimal digits of a double that is a whole number, from its
+# bits rather than from printf: `a` is m * 2^k with m below 2^53, whose
+# text is exact everywhere, and the digits are doubled k times.
+exact_integer_text <- function(a) {
+  k <- max(0, floor(log2(a)) - 52)
+  m <- a / 2^k
+  while (m != floor(m)) {
+    k <- k - 1
+    m <- a / 2^k
+  }
+  # Limbs of 9 decimal digits, least significant first, multiplied by at
+  # most 2^20 at a time: every product stays below 2^53, so exact.
+  limbs <- c(m %% 1e9, m %/% 1e9)
+  while (k > 0) {
+    step <- min(k, 20)
+    k <- k - step
+    carry <- 0
+    for (j in seq_along(limbs)) {
+      d <- limbs[[j]] * 2^step + carry
+      limbs[[j]] <- d %% 1e9
+      carry <- d %/% 1e9
+    }
+    while (carry > 0) {
+      limbs <- c(limbs, carry %% 1e9)
+      carry <- carry %/% 1e9
+    }
+  }
+  while (length(limbs) > 1L && limbs[[length(limbs)]] == 0) {
+    limbs <- limbs[-length(limbs)]
+  }
+  limbs <- rev(limbs)
+  paste0(
+    sprintf("%.0f", limbs[[1L]]),
+    paste(sprintf("%09.0f", limbs[-1L]), collapse = "")
   )
 }
 
