@@ -232,8 +232,10 @@ only Ubuntu runners have Docker.
 - [test-hostile.R](tests/testthat/test-hostile.R) replays `sql-query`
   with one response truncated, flipped or given oversized counts; a
   malformed message must be a `zuspark_protocol_error`, and any damage
-  must end in a result or a `zuspark_error`. It takes about five seconds. The fixture suite takes about ten seconds; the live
-  `range(10^8)` reattach test about a minute.
+  must end in a result or a `zuspark_error`. It takes about five
+  seconds. The fixture suite, DBItest's offline cases included, takes
+  about twenty seconds; the live `range(10^8)` reattach test about a
+  minute.
 
 A gap found in `zugrpc` while testing is filed there as a zugrpc issue,
 not worked around here. Add the helpers and
