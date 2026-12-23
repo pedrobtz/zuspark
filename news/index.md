@@ -45,7 +45,9 @@
   `BIGINT` beyond 2^53, a `DECIMAL` or an interval is an error by
   default; `lossy = "character"` in
   [`spark_collect()`](https://pedrobtz.github.io/zuspark/reference/spark_collect.md)
-  gives its exact text and `lossy = "allow"` a widened value.
+  gives its exact text and `lossy = "allow"` a widened value. With zuint
+  loaded, which registers an exact int64 with zuarrow, a `BIGINT` is a
+  `zu_int64` whatever its size.
 
 - [`spark_config()`](https://pedrobtz.github.io/zuspark/reference/spark_config.md)
   reads every setting of the session, reads named ones, sets and unsets
@@ -133,6 +135,74 @@
 - A malformed connection string’s error never prints a token: the
   missing-host message redacts it, and a malformed parameter is named by
   its key only (#25).
+
+- The bearer token, and an `authorization` header, go to zugrpc as call
+  credentials rather than channel headers, which zugrpc now refuses;
+  they are sent only over TLS or to the loopback host (#163).
+
+- DBI and dbplyr write a `$` in a string as `\u0024`, so Spark’s
+  `${...}` variable substitution cannot rewrite a value, and refuse an
+  identifier containing `${` (#124, \#125). `integer64` values are
+  written exactly whether or not bit64 is loaded (#126). List columns
+  that are not raw vectors, matrix and data frame columns are refused
+  before anything is sent, POSIXlt is written as an instant (#127,
+  \#151), `-0` keeps its sign and DECIMAL `field.types` get exact digits
+  (#143).
+
+- The connection string is read as PySpark 4.2.1 reads it: `...`
+  parameters and the token survive a `?` or `#` (#128), a value with `=`
+  is refused (#129), a printed URL never shows a password (#132), the
+  port is 1 to 65535 (#119) and the user agent’s 2048-character limit is
+  counted as PySpark counts it (#117). Anything zugrpc would refuse
+  (message sizes, keepalive times, repeated or reserved headers, a token
+  that is not printable ASCII) is a `zuspark_url_error` (#103, \#121).
+  `headers` lists are never renamed or coerced (#131).
+
+- Numbers are sent as the shortest text that reads back, whatever
+  `OutDec`, `scipen` or `digits` say (#104), and non-ASCII text arrives
+  as UTF-8 in any locale (#133).
+
+- Reading a result stops at ResultComplete (#135); a failed release
+  after it no longer fails the query unless the session is gone (#134).
+  Three reattaches cut without a new response end an execution, and a
+  stream that ends cleanly is not a stall (#136, \#149). Responses sent
+  again after a reattach are skipped (#152), each batch’s row count is
+  checked (#153), and a SQL result of another kind is refused (#154).
+
+- An interrupt at any step of a read stops the job on the server (#137),
+  and the Interrupt call and every release take at most 5 seconds (#139,
+  \#147). `deadline` is a number of seconds; a date-time or a non-finite
+  value is refused (#139, \#144).
+
+- A server restart is a `zuspark_session_error` on every path, and
+  [`spark_disconnect()`](https://pedrobtz.github.io/zuspark/reference/spark_connect.md)
+  still returns `TRUE` (#155). Error parameters are parsed exactly,
+  [`{}`](https://rdrr.io/r/base/Paren.html) giving `character(0)`
+  (#130), and malformed error answers or Arrow data holding a second
+  stream are zuspark errors (#148).
+
+- A forked child no longer releases its parent’s session, and copies of
+  a connection share its disconnect (#138, \#141). An interrupt during
+  [`spark_connect()`](https://pedrobtz.github.io/zuspark/reference/spark_connect.md)
+  closes the channel and releases the session (#113).
+
+- Saved queries and errors no longer carry the last DBI result’s rows
+  (#140).
+  [`dbDisconnect()`](https://dbi.r-dbi.org/reference/dbDisconnect.html)
+  warns of an open result and invalidates it, and a failed
+  [`dbSendQuery()`](https://dbi.r-dbi.org/reference/dbSendQuery.html)
+  leaves the open result open (#146). A failed re-run reports no rows or
+  metrics of the run before it (#145). `dbFetch(n = NA)` fetches
+  everything, and
+  [`dbGetInfo()`](https://dbi.r-dbi.org/reference/dbGetInfo.html) gives
+  `host` and `port` (#111).
+
+- A query prints its row count in full (#142). Server versions such as
+  `3.5.0.dev0` and `4.0` are accepted (#144).
+  [`spark_config()`](https://pedrobtz.github.io/zuspark/reference/spark_config.md)
+  refuses `NaN` and `list(NA)` rather than unsetting, and
+  `dbConnect(con =)` refuses arguments it would ignore (#144). A large
+  DBI write warns with a `zuspark_write_warning` (#122).
 
 - An R interrupt while a query runs cancels it and stops the job on the
   server (`zuspark_interrupt_error`);

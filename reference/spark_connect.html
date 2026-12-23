@@ -86,7 +86,8 @@ as a header on every call.</p></dd>
 
 
 <dt id="arg--">...<a class="anchor" aria-label="anchor" href="#arg--"></a></dt>
-<dd><p>Named parameters appended to <code>url</code>, such as <code>token = "..."</code>.</p></dd>
+<dd><p>Named parameters added to those of <code>url</code>, before any query or
+fragment, such as <code>token = "..."</code>.</p></dd>
 
 
 <dt id="arg-user-id-session-id-user-agent">user_id, session_id, user_agent<a class="anchor" aria-label="anchor" href="#arg-user-id-session-id-user-agent"></a></dt>
@@ -99,13 +100,17 @@ over the parameter of the same name in <code>url</code>.</p></dd>
 
 
 <dt id="arg-headers">headers<a class="anchor" aria-label="anchor" href="#arg-headers"></a></dt>
-<dd><p>Extra headers for every call, as a named character
-vector, for names that are not valid in a URL.</p></dd>
+<dd><p>Extra headers for every call, for names that are not
+valid in a URL: a named character vector, or a named list of single
+strings. A name may be given only once, in any case.</p></dd>
 
 
 <dt id="arg-deadline">deadline<a class="anchor" aria-label="anchor" href="#arg-deadline"></a></dt>
-<dd><p>Seconds each call other than a query may take. The
-default is 30.</p></dd>
+<dd><p>A positive number of seconds that each call other than
+a query may take, counted afresh for each call. The default is 30. A
+date-time is refused. The best-effort calls zuspark makes to clean up,
+the releases of a result and the interrupt after an R interrupt, take
+at most 5 seconds.</p></dd>
 
 
 <dt id="arg-con">con<a class="anchor" aria-label="anchor" href="#arg-con"></a></dt>
@@ -121,8 +126,20 @@ session.</p></dd>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p><code>spark_connect()</code> returns a <code>zuspark_connection</code>.
-<code>spark_disconnect()</code> returns <code>TRUE</code> invisibly, or <code>FALSE</code> if the
-session was already released.</p>
+<code>spark_disconnect()</code> returns <code>TRUE</code> invisibly, also when the server
+had already lost the session (after a restart, say) and in a forked
+child, or <code>FALSE</code> if <code>spark_disconnect()</code> had already released it.</p>
+    </div>
+    <div class="section level2">
+    <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
+    <p>A copy of the connection, or of a query or error holding it, that
+<code><a href="https://rdrr.io/r/base/serialize.html" class="external-link">unserialize()</a></code> makes in the same R session shares the connection's
+state: a release through either is seen by both, and the session stays
+open while a copy in use remains. A copy made in another R session can't
+reach the connection. A process forked from the one that connected
+(<code><a href="https://rdrr.io/r/parallel/mcparallel.html" class="external-link">parallel::mcparallel()</a></code>, say) may use the connection, but the session
+is its parent's: the child never releases it, and <code>spark_disconnect()</code>
+there closes only the child's view.</p>
     </div>
 
     <div class="section level2">
@@ -130,7 +147,7 @@ session was already released.</p>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="va">con</span> <span class="op">&lt;-</span> <span class="fu">spark_connect</span><span class="op">(</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">con</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> &lt;zuspark_connection&gt; sc://127.0.0.1:15002 (Spark 4.2.1)</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   session: 5f1eeb7f-53a3-460f-b4af-6bfb50379b6d</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   session: 0d1afc80-51b4-4bb7-a1ba-012eea3c8f0a</span>
 <span class="r-in"><span><span class="fu">spark_disconnect</span><span class="op">(</span><span class="va">con</span><span class="op">)</span></span></span>
 </code></pre></div>
     </div>

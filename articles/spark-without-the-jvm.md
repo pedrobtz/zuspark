@@ -52,12 +52,12 @@ con <- spark_connect()
 q <- spark_sql(con, "SELECT id, id % 7 AS weekday, rand(42) AS amount FROM range(1000000)")
 system.time(df <- spark_collect(q))
 #>    user  system elapsed 
-#>   0.198   0.042   0.864
+#>   0.194   0.041   0.563
 nrow(df)
 #> [1] 1000000
 q
 #> <zuspark_query> SELECT id, id % 7 AS weekday, rand(42) AS amount FROM range(1000000)
-#>   on sc://127.0.0.1:15002 (last run: 1e+06 rows)
+#>   on sc://127.0.0.1:15002 (last run: 1000000 rows)
 ```
 
 ## A Spark result in DuckDB

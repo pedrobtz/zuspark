@@ -28,8 +28,9 @@ A `ZusparkDriver` object.
 [`spark_connect()`](https://pedrobtz.github.io/zuspark/reference/spark_connect.md);
 `dbConnect(spark_driver(), con = con)` wraps a connection made already,
 such as one from
-[`spark_connect_databricks()`](https://pedrobtz.github.io/zuspark/reference/spark_connect_databricks.md).
-Every `spark_*()` function also accepts the DBI connection.
+[`spark_connect_databricks()`](https://pedrobtz.github.io/zuspark/reference/spark_connect_databricks.md),
+and takes no other argument. Every `spark_*()` function also accepts the
+DBI connection.
 
 Results follow zuspark's types: a value R cannot hold exactly is an
 error unless `lossy` says otherwise. Pass `lossy` to `dbGetQuery()` or
@@ -38,13 +39,29 @@ error unless `lossy` says otherwise. Pass `lossy` to `dbGetQuery()` or
 have `DECIMAL` or `BIGINT` columns. `dbFetch(res, n)` returns the rows
 in chunks, but reads the whole result from the server on its first call.
 
+One result is open at a time. A `dbSendQuery()` or `dbSendStatement()`
+that runs closes the open result, with a warning; one that fails leaves
+it open. `dbDisconnect()` closes it too, with a warning, and a result is
+invalid once its session is released.
+
 `dbWriteTable()`, `dbAppendTable()` and
 [`copy_to()`](https://dplyr.tidyverse.org/reference/copy_to.html) send
-the rows as SQL literals, which suits small tables: they warn above
+the rows as SQL literals, which suits small tables: they warn, with a
+`zuspark_write_warning`, above
 `getOption("zuspark.write_warn_rows", 10000)` rows. A temporary table is
 a temporary view of the session. Spark has no transactions, so
 `dbBegin()` is an error, and it does not report rows affected, so
 `dbExecute()` returns `NA`.
+
+Strings are quoted with Spark's backslash escapes, and a `$` in them is
+written as `\u0024`, so that Spark's variable substitution (`${name}`,
+on by default) cannot rewrite them; an identifier containing `${` is an
+error.
+
+A list column is written as `BINARY` only when each element is a raw
+vector or `NULL`, as in a blob; other lists, such as `numeric_version`,
+and matrix and data frame columns are an error. `POSIXlt` is written as
+the instant it names, as `POSIXct` is.
 
 ## Examples
 

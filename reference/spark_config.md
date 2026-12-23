@@ -3,9 +3,9 @@
 One function for the session's Spark SQL configuration, through Spark
 Connect's `Config` call. With no arguments it returns every setting.
 Unnamed strings name settings to read. Named arguments set settings, and
-a named `NULL` or `NA` unsets one, returning to the server's default.
-The server's warnings, such as for a deprecated setting, become R
-warnings.
+a named `NULL` or `NA` unsets one, returning to the server's default;
+`NaN` is not `NA` here, and is refused. The server's warnings, such as
+for a deprecated setting, become R warnings.
 
 ## Usage
 

@@ -67,20 +67,33 @@ package; dbplyr, for <code><a href="https://dplyr.tidyverse.org/reference/tbl.ht
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
     <p><code>dbConnect(spark_driver(), url, ...)</code> passes <code>url</code> and <code>...</code> to
 <code><a href="spark_connect.html">spark_connect()</a></code>; <code>dbConnect(spark_driver(), con = con)</code> wraps a
-connection made already, such as one from <code><a href="spark_connect_databricks.html">spark_connect_databricks()</a></code>.
-Every <code>spark_*()</code> function also accepts the DBI connection.</p>
+connection made already, such as one from <code><a href="spark_connect_databricks.html">spark_connect_databricks()</a></code>,
+and takes no other argument. Every <code>spark_*()</code> function also accepts the DBI connection.</p>
 <p>Results follow zuspark's types: a value R cannot hold exactly is an error
 unless <code>lossy</code> says otherwise. Pass <code>lossy</code> to <code>dbGetQuery()</code> or
 <code>dbSendQuery()</code>, or set <code>options(zuspark.lossy = "allow")</code> (or
 <code>"character"</code>) for every DBI and dbplyr query, since many Spark tables
 have <code>DECIMAL</code> or <code>BIGINT</code> columns. <code>dbFetch(res, n)</code> returns the rows in
 chunks, but reads the whole result from the server on its first call.</p>
+<p>One result is open at a time. A <code>dbSendQuery()</code> or <code>dbSendStatement()</code>
+that runs closes the open result, with a warning; one that fails
+leaves it open. <code>dbDisconnect()</code> closes it too, with a warning, and a
+result is invalid once its session is released.</p>
 <p><code>dbWriteTable()</code>, <code>dbAppendTable()</code> and <code><a href="https://dplyr.tidyverse.org/reference/copy_to.html" class="external-link">copy_to()</a></code> send the rows as SQL
-literals, which suits small tables: they warn above
+literals, which suits small tables: they warn, with a
+<code>zuspark_write_warning</code>, above
 <code>getOption("zuspark.write_warn_rows", 10000)</code> rows. A temporary table is
 a temporary view of the session. Spark has no transactions, so
 <code>dbBegin()</code> is an error, and it does not report rows affected, so
 <code>dbExecute()</code> returns <code>NA</code>.</p>
+<p>Strings are quoted with Spark's backslash escapes, and a <code>$</code> in them is
+written as <code>\u0024</code>, so that Spark's variable substitution (<code>${name}</code>,
+on by default) cannot rewrite them; an identifier containing <code>${</code> is an
+error.</p>
+<p>A list column is written as <code>BINARY</code> only when each element is a raw
+vector or <code>NULL</code>, as in a blob; other lists, such as <code>numeric_version</code>,
+and matrix and data frame columns are an error. <code>POSIXlt</code> is written as
+the instant it names, as <code>POSIXct</code> is.</p>
     </div>
 
     <div class="section level2">
