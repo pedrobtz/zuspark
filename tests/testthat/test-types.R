@@ -26,13 +26,19 @@ test_that("PySpark's bytes cover the matrix, less what PySpark refuses", {
 })
 
 test_that("types R holds exactly convert under every lossy policy", {
+  # Loading zuint registers it, so ask before converting.
+  zuint <- registered_with_zuarrow("zuint")
   for (name in names(exact)) {
     for (policy in c("error", "character", "allow")) {
-      expect_identical(
-        convert_c(pyspark_bytes(name), lossy = policy),
-        exact[[name]],
-        label = sprintf("%s, lossy = %s", name, policy)
-      )
+      got <- convert_c(pyspark_bytes(name), lossy = policy)
+      label <- sprintf("%s, lossy = %s", name, policy)
+      # Once zuint is loaded, BIGINT is its exact int64, whatever its size.
+      if (name == "bigint_small" && zuint) {
+        expect_s3_class(got, "zu_int64")
+        expect_identical(as.character(got), c("9007199254740992", NA), label = label)
+        next
+      }
+      expect_identical(got, exact[[name]], label = label)
     }
   }
 })
@@ -71,8 +77,9 @@ test_that("types without an exact R form error by default, naming the package", 
 # answer.
 test_that("lossy = 'character' gives their exact text", {
   for (i in seq_len(nrow(lossy))) {
+    registered <- registered_with_zuarrow(lossy$package[[i]])
     got <- convert_c(pyspark_bytes(lossy$name[[i]]), lossy = "character")
-    if (registered_with_zuarrow(lossy$package[[i]])) {
+    if (registered) {
       expect_identical(as.character(got[[1]]), lossy$text[[i]], label = lossy$name[[i]])
       expect_true(is.na(got[[2]]), label = lossy$name[[i]])
       next
@@ -87,8 +94,9 @@ test_that("lossy = 'allow' widens them", {
     decimal = c(12345678.91, NA)
   )
   for (name in names(allowed)) {
+    registered <- registered_with_zuarrow(lossy$package[lossy$name == name])
     got <- convert_c(pyspark_bytes(name), lossy = "allow")
-    if (registered_with_zuarrow(lossy$package[lossy$name == name])) {
+    if (registered) {
       expect_identical(as.character(got[[1]]), lossy$text[lossy$name == name], label = name)
       expect_true(is.na(got[[2]]), label = name)
       next
