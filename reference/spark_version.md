@@ -33,6 +33,6 @@ spark_version(con)
 #> [1] "4.2.1"
 spark_session_id(con)
 #>                                 client                                 server 
-#> "24717b19-9d30-43f6-a042-5a1c2d88857f" "528b9edd-03a0-492b-b1e9-89e79d18385d" 
+#> "bb550aa8-25c8-46d4-9ab7-116644b2ef1a" "ba82754d-7212-4fc7-982e-71d53a128a69" 
 spark_disconnect(con)
 ```

@@ -1,6 +1,6 @@
 # Changelog
 
-## zuspark (development version)
+## zuspark 0.1.0
 
 - [`spark_connect()`](https://pedrobtz.github.io/zuspark/reference/spark_connect.md)
   opens a session on a Spark Connect server from an `sc://` connection

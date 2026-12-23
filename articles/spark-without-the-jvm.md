@@ -26,7 +26,7 @@ shows what it was built with.
 
 library(zuspark)
 zuspark_info()
-#> zuspark 0.0.0.9000, Spark Connect protocol v4.2.1
+#> zuspark 0.1.0, Spark Connect protocol v4.2.1
 #>   descriptors: fba77546a88f7e96
 #>   zuproto:     0.1.1.9000
 #>   zugrpc:      0.1.0.9000 on zuhttp 0.1.1
@@ -52,7 +52,7 @@ con <- spark_connect()
 q <- spark_sql(con, "SELECT id, id % 7 AS weekday, rand(42) AS amount FROM range(1000000)")
 system.time(df <- spark_collect(q))
 #>    user  system elapsed 
-#>   0.227   0.039   0.798
+#>   0.266   0.038   0.776
 nrow(df)
 #> [1] 1000000
 q
