@@ -337,3 +337,53 @@ test_that("integer64 literals agree with bit64's own text, from a session that h
   expect_identical(spark_literals(integer64_from_hex(hex)), expected)
   expect_false(isNamespaceLoaded("bit64"))
 })
+
+test_that("a list column is BINARY only when it holds raw vectors, and POSIXlt is an instant (#127)", {
+  blob <- structure(list(as.raw(1:2), NULL), ptype = raw(), class = c("blob", "vctrs_list_of", "vctrs_vctr", "list"))
+  accepted <- list(
+    list(list(as.raw(1:3), NULL), c("CAST(X'010203' AS BINARY)", "CAST(NULL AS BINARY)")),
+    list(I(list(as.raw(255))), "CAST(X'ff' AS BINARY)"),
+    list(blob, c("CAST(X'0102' AS BINARY)", "CAST(NULL AS BINARY)")),
+    list(as.raw(c(1, 255)), c("CAST(X'01' AS BINARY)", "CAST(X'ff' AS BINARY)"))
+  )
+  for (case in accepted) {
+    expect_identical(spark_data_type(case[[1]]), "BINARY")
+    expect_identical(spark_literals(case[[1]]), case[[2]])
+  }
+
+  refused <- list(
+    list(1:3, 300L, "a"), list("a"), list(1L), list(as.raw(1), 1L), list(list(as.raw(1))),
+    I(list(1:2)), numeric_version(c("1.2", "3")), data.frame(a = as.raw(1)), data.frame(a = 1:2)
+  )
+  for (x in refused) {
+    expect_error(spark_data_type(x), class = "zuspark_error")
+    expect_error(spark_literals(x), class = "zuspark_error")
+    expect_error(spark_literals(x, "BINARY"), class = "zuspark_error")
+  }
+
+  t <- as.POSIXct(c("2026-11-07 12:00:00", NA), tz = "UTC")
+  lt <- as.POSIXlt(t, tz = "America/Los_Angeles")
+  expect_identical(spark_data_type(lt), "TIMESTAMP")
+  expect_identical(
+    spark_literals(lt),
+    c("CAST(timestamp_micros(1794052800000000) AS TIMESTAMP)", "CAST(NULL AS TIMESTAMP)")
+  )
+  df_ct <- data.frame(i = 1:2)
+  df_ct$t <- t
+  df_lt <- data.frame(i = 1:2)
+  df_lt$t <- lt
+  expect_identical(spark_values_select(df_lt), spark_values_select(df_ct))
+})
+
+test_that("DBI refuses a column it can't write before sending anything (#127)", {
+  skip_if_not_installed("DBI")
+  calls <- local_replay("connect")
+  con <- DBI::dbConnect(spark_driver(), con = replay_connect("connect"))
+  df <- data.frame(i = 1:2)
+  df$l <- list(1:3, "a")
+  expect_error(DBI::dbWriteTable(con, "t", df, temporary = TRUE), class = "zuspark_error")
+  expect_error(DBI::dbAppendTable(con, "t", df), class = "zuspark_error")
+  expect_error(DBI::dbQuoteLiteral(con, list(1:3, 300L, "a")), class = "zuspark_error")
+  expect_error(DBI::dbDataType(con, numeric_version("1.2")), class = "zuspark_error")
+  expect_identical(calls$methods, c("Config", "AnalyzePlan"))
+})

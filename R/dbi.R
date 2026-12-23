@@ -38,6 +38,11 @@
 #' on by default) cannot rewrite them; an identifier containing `${` is an
 #' error.
 #'
+#' A list column is written as `BINARY` only when each element is a raw
+#' vector or `NULL`, as in a blob; other lists, such as `numeric_version`,
+#' and data frame columns are an error. `POSIXlt` is written as the instant
+#' it names, as `POSIXct` is.
+#'
 #' @return A `ZusparkDriver` object.
 #' @export
 #' @examplesIf nzchar(Sys.getenv("SPARK_REMOTE")) && requireNamespace("DBI", quietly = TRUE)
@@ -108,7 +113,7 @@ spark_quote_string <- function(x) {
 # Spark's SQL type for an R vector.
 spark_data_type <- function(x) {
   if (inherits(x, "integer64")) return("BIGINT")
-  if (inherits(x, "POSIXct")) return("TIMESTAMP")
+  if (inherits(x, c("POSIXct", "POSIXlt"))) return("TIMESTAMP")
   if (inherits(x, "Date")) return("DATE")
   if (inherits(x, c("difftime", "hms"))) {
     zuspark_abort("zuspark_error", "Durations and times of day can't be written yet; convert them to numbers or text.")
@@ -118,12 +123,38 @@ spark_data_type <- function(x) {
   if (is.integer(x)) return("INT")
   if (is.numeric(x)) return("DOUBLE")
   if (is.character(x)) return("STRING")
-  if (is.raw(x) || inherits(x, "blob") || is.list(x)) return("BINARY")
+  if (is.raw(x)) return("BINARY")
+  if (is.list(x)) {
+    check_binary(x)
+    return("BINARY")
+  }
   zuspark_abort("zuspark_error", sprintf("No Spark type for an R %s.", class(x)[[1L]]))
+}
+
+# A list is written as BINARY, one value per element, only when each
+# element is a raw vector or NULL (a blob, say). Anything else would be
+# coerced by as.raw() into bytes it doesn't hold (#127).
+check_binary <- function(x) {
+  if (is.data.frame(x)) {
+    zuspark_abort("zuspark_error", "A data frame column can't be written: give each of its columns a column of its own.")
+  }
+  if (!all(vapply(x, function(b) is.null(b) || is.raw(b), logical(1)))) {
+    zuspark_abort(
+      "zuspark_error",
+      sprintf("A list (here a %s) is written as BINARY only when each element is a raw vector or NULL.", class(x)[[1L]])
+    )
+  }
+  invisible()
 }
 
 # One column's values as Spark SQL literals, cast to `type`.
 spark_literals <- function(x, type = spark_data_type(x)) {
+  if (inherits(x, "POSIXlt")) {
+    x <- as.POSIXct(x)
+  }
+  if (is.list(x)) {
+    check_binary(x)
+  }
   missing <- if (is.list(x)) vapply(x, is.null, logical(1)) else is.na(x)
   text <- if (is.factor(x) || is.character(x)) {
     spark_quote_string(as.character(x))
@@ -140,9 +171,9 @@ spark_literals <- function(x, type = spark_data_type(x)) {
     out <- integer64_text(x)
     missing <- is.na(out)
     out
-  } else if (is.raw(x) || inherits(x, "blob") || is.list(x)) {
+  } else if (is.raw(x) || is.list(x)) {
     vapply(x, function(b) {
-      if (is.null(b)) "" else paste0("X'", paste(format(as.raw(b)), collapse = ""), "'")
+      if (is.null(b)) "" else paste0("X'", paste(format(b), collapse = ""), "'")
     }, character(1))
   } else if (is.integer(x)) {
     as.character(x)
@@ -166,7 +197,7 @@ spark_values_select <- function(df, types = NULL) {
     zuspark_abort("zuspark_error", "A table needs at least one column.")
   }
   names <- spark_quote_identifier(names(df))
-  col_types <- vapply(df, spark_data_type, character(1))
+  col_types <- write_column_types(df)
   if (length(types)) {
     unknown <- setdiff(names(types), names(df))
     if (is.null(names(types)) || length(unknown)) {
@@ -187,6 +218,11 @@ spark_values_select <- function(df, types = NULL) {
   )
 }
 
+# Each column's Spark type, refusing a column that can't be written.
+write_column_types <- function(df) {
+  vapply(df, spark_data_type, character(1))
+}
+
 dbi_table_name <- function(conn, name) {
   as.character(DBI::dbQuoteIdentifier(conn, name))
 }
@@ -195,6 +231,8 @@ dbi_table_name <- function(conn, name) {
 # when it is large for SQL literals.
 dbi_write_value <- function(value, row.names) {
   value <- DBI::sqlRownamesToColumn(value, row.names)
+  # Refused here, before the table is looked up or anything is sent.
+  write_column_types(value)
   limit <- getOption("zuspark.write_warn_rows", 10000)
   if (nrow(value) > limit) {
     warning(

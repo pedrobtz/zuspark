@@ -186,3 +186,20 @@ test_that("live: integer64 values reach Spark as their value, with bit64 not loa
   withr::defer(do.call(spark_config, c(list(con), as.list(old))))
   expect_identical(spark_config(con, "zuspark.test.int64"), c(zuspark.test.int64 = "4611686018427387904"))
 })
+
+test_that("live: raw vectors round-trip as BINARY and POSIXlt as an instant; other lists are refused (#127)", {
+  con <- local_live_dbi()
+  df <- data.frame(i = 1:3)
+  df$b <- list(as.raw(c(0x00, 0xff, 0x10)), NULL, raw())
+  t <- as.POSIXct(c("2026-11-07 12:00:00", NA, "1970-01-01 00:00:00"), tz = "UTC")
+  df$t <- as.POSIXlt(t, tz = "America/Los_Angeles")
+  DBI::dbWriteTable(con, "zuspark_live_bin", df, temporary = TRUE, overwrite = TRUE)
+  back <- DBI::dbGetQuery(con, "SELECT * FROM zuspark_live_bin ORDER BY i")
+  expect_identical(back$b, df$b)
+  expect_equal(as.numeric(back$t), as.numeric(t))
+
+  bad <- data.frame(i = 1:2)
+  bad$l <- list(1:3, "a")
+  expect_error(DBI::dbWriteTable(con, "zuspark_live_bad", bad, temporary = TRUE), class = "zuspark_error")
+  expect_false(DBI::dbExistsTable(con, "zuspark_live_bad"))
+})

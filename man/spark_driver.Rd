@@ -40,6 +40,11 @@ Strings are quoted with Spark's backslash escapes, and a \code{$} in them is
 written as \verb{\\u0024}, so that Spark's variable substitution (\verb{$\{name\}},
 on by default) cannot rewrite them; an identifier containing \verb{$\{} is an
 error.
+
+A list column is written as \code{BINARY} only when each element is a raw
+vector or \code{NULL}, as in a blob; other lists, such as \code{numeric_version},
+and data frame columns are an error. \code{POSIXlt} is written as the instant
+it names, as \code{POSIXct} is.
 }
 \examples{
 \dontshow{if (nzchar(Sys.getenv("SPARK_REMOTE")) && requireNamespace("DBI", quietly = TRUE)) withAutoprint(\{ # examplesIf}
