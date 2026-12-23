@@ -19,7 +19,8 @@
 #'   `grpc_keepalive_timeout_ms` and `grpc_keepalive_without_calls`
 #'   (accepted and ignored, as PySpark does). Every other parameter is sent
 #'   as a header on every call.
-#' @param ... Named parameters appended to `url`, such as `token = "..."`.
+#' @param ... Named parameters added to those of `url`, before any query or
+#'   fragment, such as `token = "..."`.
 #' @param user_id,session_id,user_agent The user id sent with every call
 #'   (by default the `user_id` parameter, then `SPARK_USER`, then `USER`),
 #'   the session's id (a UUID; by default a new version 4 UUID), and the
@@ -406,6 +407,18 @@ append_url_params <- function(url, params) {
       "Parameters in `...` must be named, such as `token = \"...\"`."
     )
   }
+  # A key is written as given (keys are not percent-decoded), so one that
+  # would end the parameter, the path or the string can't be written.
+  bad_key <- grepl("[;=/?#]", keys)
+  if (any(bad_key)) {
+    url_abort(
+      "parameter",
+      sprintf(
+        "Parameter name '%s' in `...` can't contain ';', '=', '/', '?' or '#'; pass it in `headers`.",
+        keys[bad_key][[1L]]
+      )
+    )
+  }
   values <- vapply(
     params,
     function(v) {
@@ -427,12 +440,15 @@ append_url_params <- function(url, params) {
     vapply(values, utils::URLencode, "", reserved = TRUE),
     collapse = ""
   )
-  # Parameters follow the path's ';'; a URL without a path gets "/".
-  authority_end <- regexpr("/", substr(url, 6L, nchar(url)), fixed = TRUE)
-  if (authority_end < 0L) {
-    url <- paste0(url, "/")
+  # Parameters follow the path's ';', and go before a query or fragment,
+  # which the parser drops (#128); a URL without a path gets "/".
+  end <- regexpr("[?#]", url)
+  head <- if (end > 0L) substr(url, 1L, end - 1L) else url
+  tail <- if (end > 0L) substr(url, end, nchar(url)) else ""
+  if (!grepl("/", substr(head, 6L, nchar(head)), fixed = TRUE)) {
+    head <- paste0(head, "/")
   }
-  paste0(url, params_tail)
+  paste0(head, params_tail, tail)
 }
 
 # The headers sent on every call: the string's unreserved parameters,

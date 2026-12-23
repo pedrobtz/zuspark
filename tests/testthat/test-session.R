@@ -154,18 +154,8 @@ test_that("a token is sent as a bearer authorization header", {
 })
 
 test_that("the token goes to zugrpc as call credentials, not channel headers (#163)", {
-  # What zugrpc puts on each call: the channel's headers, then what its
-  # credentials provide. The token must arrive there, and only there.
-  sent_metadata <- function(ch) {
-    c(ch$headers, zugrpc:::credentials_metadata(ch$credentials, "/m"))
-  }
-  connect_channel <- function(url, ...) {
-    local_replay("connect", env = parent.frame())
-    con <- replay_connect("connect", url = url, ..., env = parent.frame())
-    ch <- connection_channel(con)
-    list(con = con, ch = ch)
-  }
-
+  # The token must arrive in what zugrpc sends (sent_metadata()), and only
+  # in its credentials.
   got <- connect_channel("sc://fixture.invalid/;token=secret;x-team=a")
   expect_false("authorization" %in% names(got$ch$headers))
   expect_s3_class(got$ch$credentials, "zugrpc_credentials")
@@ -205,6 +195,33 @@ test_that("`...` and arguments become parameters of the string", {
   expect_identical(append_url_params("sc://h", list(a = "x y")), "sc://h/;a=x%20y")
   expect_identical(append_url_params("sc://h/;b=1", list(c = TRUE)), "sc://h/;b=1;c=true")
   expect_error(append_url_params("sc://h", list("x")), class = "zuspark_url_error")
+})
+
+test_that("`...` parameters go before a query or fragment, so the token is kept (#128)", {
+  urls <- c(
+    "sc://fixture.invalid?x=1", "sc://fixture.invalid/#frag", "sc://fixture.invalid/?x=1#f",
+    "sc://fixture.invalid#f?x=1", "sc://fixture.invalid/", "sc://fixture.invalid",
+    "sc://fixture.invalid/;x-team=a", "sc://fixture.invalid/;x-team=a?x=1"
+  )
+  for (url in urls) {
+    got <- connect_channel(url, token = "t")
+    expect_identical(got$con$endpoint, "https://fixture.invalid:15002", label = url)
+    expect_identical(sent_metadata(got$ch)[["authorization"]], "Bearer t", label = url)
+    expect_match(got$con$url, "/;(x-team=<redacted>;)?token=<redacted>([?#]|$)", label = url)
+    close_connection(got$con)
+  }
+  expect_identical(
+    append_url_params("sc://h/;a=1?x=1#f", list(b = 2L)),
+    "sc://h/;a=1;b=2?x=1#f"
+  )
+  expect_identical(append_url_params("sc://h#f", list(b = 2L)), "sc://h/;b=2#f")
+  # A key that would change the string's structure is refused.
+  for (key in c("a;b", "a=b", "a?b", "a#b", "a/b")) {
+    expect_error(
+      append_url_params("sc://h", stats::setNames(list("v"), key)),
+      class = "zuspark_url_error"
+    )
+  }
 })
 
 test_that("the client type follows PySpark's layout and limit", {

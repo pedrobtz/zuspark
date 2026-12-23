@@ -454,7 +454,10 @@ quotes only the parameter's key. A malformed port, which Python reports as a
 `token`), since either would still send an `authorization` header. *2026-11-07 (#36):* a printed string (the
 connection, a query) drops user information before the host and shows
 `<redacted>` for `token` and for every parameter sent as a header; the
-other reserved parameters stay readable.
+other reserved parameters stay readable. *2026-12-23 (#128):* `...` goes
+before a `?` or `#` in the string, which the parser drops, so a token
+given there is never lost with it; a name in `...` with `;`, `=`, `/`,
+`?` or `#` is refused, since names are written as given.
 
 ### 7.2 Sessions
 

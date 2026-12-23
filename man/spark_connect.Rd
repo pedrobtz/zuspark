@@ -28,7 +28,8 @@ turns TLS on, except to \code{localhost} without \code{use_ssl}), \code{use_ssl}
 (accepted and ignored, as PySpark does). Every other parameter is sent
 as a header on every call.}
 
-\item{...}{Named parameters appended to \code{url}, such as \code{token = "..."}.}
+\item{...}{Named parameters added to those of \code{url}, before any query or
+fragment, such as \code{token = "..."}.}
 
 \item{user_id, session_id, user_agent}{The user id sent with every call
 (by default the \code{user_id} parameter, then \code{SPARK_USER}, then \code{USER}),
