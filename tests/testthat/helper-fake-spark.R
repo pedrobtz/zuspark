@@ -14,8 +14,8 @@
 # - executing a relation gives `rows(sql)`, a data frame, as one Arrow
 #   batch; the schema of a relation is that data frame's.
 #
-# The returned environment logs each call: `methods`, and `requests`
-# decoded. With `log_file`, each method is appended to that file as well,
+# The returned environment logs each call: `methods`, `requests`
+# decoded, and the `deadlines` the transport was given (NULL for none). With `log_file`, each method is appended to that file as well,
 # so that the calls of a forked child reach the parent. `hooks` replaces
 # a method's answer: a function (request, default), where `default()` is
 # the fake's own answer; a stream's answer is a list of messages, any of
@@ -34,6 +34,7 @@ local_fake_spark <- function(
   log <- new.env(parent = emptyenv())
   log$methods <- character()
   log$requests <- list()
+  log$deadlines <- list()
   transport <- function(con, method, bytes, deadline, streaming = FALSE) {
     request <- zuproto::proto_decode(
       bytes,
@@ -43,6 +44,7 @@ local_fake_spark <- function(
     )
     log$methods <- c(log$methods, method)
     log$requests[[length(log$requests) + 1L]] <- request
+    log$deadlines[length(log$deadlines) + 1L] <- list(deadline)
     if (!is.null(log_file)) {
       cat(method, "\n", file = log_file, sep = "", append = TRUE)
     }

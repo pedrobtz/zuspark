@@ -48,3 +48,32 @@ lost_session_condition <- function(error_class = "INVALID_HANDLE.SESSION_CHANGED
     error_id = NA
   )
 }
+
+# Each argument that takes `deadline`, as a function of it that connects
+# through the fake server: spark_connect(), spark_connect_databricks(),
+# and DBI's dbConnect() when DBI is installed (#120). Each returns the
+# zuspark_connection.
+deadline_routes <- function() {
+  routes <- list(
+    spark_connect = function(deadline) {
+      spark_connect("sc://fake.invalid", user_id = "zuspark", deadline = deadline)
+    },
+    spark_connect_databricks = function(deadline) {
+      spark_connect_databricks("dbc-1.cloud.databricks.com", "dapi-x", user_id = "zuspark", deadline = deadline)
+    }
+  )
+  if (dbi_ready()) {
+    routes$dbConnect <- function(deadline) {
+      unwrap_con(DBI::dbConnect(spark_driver(), "sc://fake.invalid", user_id = "zuspark", deadline = deadline))
+    }
+  }
+  routes
+}
+
+# The deadline each call of a fake server's log was given, by method: a
+# list with one element per call, named by its method.
+sent_deadlines <- function(log, from = 1L) {
+  calls <- seq_along(log$methods)
+  calls <- calls[calls >= from]
+  stats::setNames(log$deadlines[calls], log$methods[calls])
+}

@@ -364,7 +364,10 @@ release_execute <- function(con, op, all = FALSE, until = NULL) {
     "ReleaseExecute",
     request,
     "spark.connect.ReleaseExecuteRequest",
-    "spark.connect.ReleaseExecuteResponse"
+    "spark.connect.ReleaseExecuteResponse",
+    # Every release is best effort (#134): it must not hold the caller for
+    # the connection's whole budget (#139).
+    deadline = cleanup_deadline(con)
   )
   observe_session(con, response)
   invisible()

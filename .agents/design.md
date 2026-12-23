@@ -871,6 +871,20 @@ statement has run, so an interrupt there is raised without an
 `deadline` is the per-call gRPC deadline, sent as `grpc-timeout`; a
 streaming call's deadline covers the whole stream, so the default is
 none, and `Config`, `AnalyzePlan` and `Interrupt` get thirty seconds.
+*Decided 2026-12-23 (#139):* `deadline` is a number of seconds only, the
+budget of each call counted afresh; a `POSIXct` is refused as a
+`zuspark_url_error`, part `deadline`. Reason: zugrpc reads a `POSIXct` as
+an instant, so stored on the connection it ended every call after it,
+the releases and `ReleaseSession` included, and the session leaked. The
+best-effort calls, every `ReleaseExecute` and the finaliser's and an
+abandoned connect's `ReleaseSession`, take `min(deadline, 5)` seconds,
+as the finaliser did; `spark_disconnect()`'s `ReleaseSession` keeps the
+connection's own, since its failure is raised to the caller who chose
+that budget. *Decided 2026-12-23 (#120):* any positive, finite number is
+sent as given, however small; zuspark adopts no floor of its own. zugrpc
+sends at least `1n` as `grpc-timeout`, and a call it cannot finish in
+time is its `DEADLINE_EXCEEDED`, a `zuspark_rpc_error`. Reason: one rule,
+zugrpc's, for what a sub-millisecond budget does.
 
 *From zugrpc, 2026-11-05:* a deadline is seconds or a `POSIXct`. On a
 stream it is checked before each read, so a server that stalls

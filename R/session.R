@@ -41,8 +41,10 @@
 #' @param headers Extra headers for every call, for names that are not
 #'   valid in a URL: a named character vector, or a named list of single
 #'   strings. A name may be given only once, in any case.
-#' @param deadline Seconds each call other than a query may take. The
-#'   default is 30.
+#' @param deadline A positive number of seconds that each call other than
+#'   a query may take, counted afresh for each call. The default is 30. A
+#'   date-time is refused. The best-effort calls zuspark makes to clean up,
+#'   the releases of a result, take at most 5 seconds.
 #'
 #' @return `spark_connect()` returns a `zuspark_connection`.
 #'   `spark_disconnect()` returns `TRUE` invisibly, also when the server
@@ -130,13 +132,13 @@ spark_connect <- function(
 }
 
 # A connect that failed or was interrupted. The release has a short
-# deadline, and an error or an interrupt during it ends the release only:
+# deadline (cleanup_deadline()), and an error or an interrupt during it ends the release only:
 # the condition that ended the connect is the one the caller gets (#113).
 # The connection was never returned, so nothing else holds its state.
 abandon_connection <- function(con, opened) {
   if (opened) {
     tryCatch(
-      release_session(con, deadline = 5),
+      release_session(con, deadline = cleanup_deadline(con)),
       error = function(e) NULL,
       interrupt = function(e) NULL
     )
@@ -457,7 +459,7 @@ finalize_connection <- function(con) {
     return(invisible())
   }
   if (!state$released) {
-    try(release_session(con, deadline = 5), silent = TRUE)
+    try(release_session(con, deadline = cleanup_deadline(con)), silent = TRUE)
     close_connection(con)
   }
   rm(list = con$channel_key, envir = channels)
@@ -696,23 +698,31 @@ check_text_arg <- function(x, name) {
   invisible(x)
 }
 
-# NULL, a positive number of seconds, or a date-time to stop at.
+# NULL, or a positive number of seconds: the budget of each call, counted
+# afresh for each. A date-time is refused: zugrpc reads one as the instant
+# the call ends, so stored on the connection it would end every call made
+# after it, the releases included (#139).
 check_deadline <- function(deadline) {
   ok <- is.null(deadline) ||
-    (length(deadline) == 1L &&
-      inherits(deadline, "POSIXct") &&
-      !is.na(deadline)) ||
     (is.numeric(deadline) &&
+      !is.object(deadline) &&
       length(deadline) == 1L &&
       !is.na(deadline) &&
       deadline > 0)
   if (!ok) {
     url_abort(
       "deadline",
-      "`deadline` must be NULL, a positive number of seconds, or a date-time."
+      "`deadline` must be NULL or a positive number of seconds, the budget of each call; not a date-time."
     )
   }
   invisible(deadline)
+}
+
+# The deadline of a call made to clean up, best effort, whose failure the
+# caller never sees: a release. 5 s, as the finaliser's, or the
+# connection's own when that is shorter (#139).
+cleanup_deadline <- function(con) {
+  min(con$deadline, 5)
 }
 
 # `headers` as a named character vector. A list is taken only when each

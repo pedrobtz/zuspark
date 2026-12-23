@@ -742,3 +742,66 @@ test_that("spark_disconnect() returns TRUE whether or not the server kept the se
   expect_error(spark_disconnect(con), class = "zuspark_session_error")
   expect_true(is_released(con))
 })
+
+test_that("a deadline is a positive number of seconds, sent as given on every route; a date-time is refused (#139, #120)", {
+  fake <- local_fake_spark()
+  now <- Sys.time()
+  # Straddling 0, and a date-time ahead of, at and behind now: a date-time
+  # would be the instant every later call ends, not a per-call budget.
+  refused <- list(
+    "-1e-9" = -1e-9, "0" = 0, "-0" = -0,
+    "date-time ahead" = now + 1, "date-time now" = now, "date-time behind" = now - 1
+  )
+  # Below, at and above zugrpc's 1 ms read floor: zuspark sends them as
+  # given and leaves what a sub-millisecond call does to zugrpc.
+  accepted <- c(1e-9, 0.0009, 0.001, 0.0011, 30)
+  routes <- deadline_routes()
+  for (route in names(routes)) {
+    before <- length(fake$methods)
+    for (label in names(refused)) {
+      err <- condition_of(routes[[route]](refused[[label]]))
+      expect_s3_class(err, "zuspark_url_error")
+      expect_identical(err$part, "deadline", label = paste(route, label))
+    }
+    # Refused before anything is sent.
+    expect_identical(length(fake$methods), before, label = route)
+    for (d in accepted) {
+      from <- length(fake$methods) + 1L
+      con <- routes[[route]](d)
+      expect_identical(con$deadline, d, label = paste(route, d))
+      expect_identical(sent_deadlines(fake, from), list(Config = d, AnalyzePlan = d), label = paste(route, d))
+      close_connection(con)
+    }
+  }
+})
+
+test_that("each call of a session gets its own budget from connect to disconnect, and each release a short one (#139)", {
+  for (d in c(2, 30)) {
+    fake <- local_fake_spark()
+    con <- fake_connect(deadline = d)
+    q <- spark_sql(con, "SELECT 1 AS a")
+    spark_schema(q)
+    spark_collect(q)
+    spark_config(con, "spark.sql.ansi.enabled")
+    expect_true(spark_disconnect(con))
+    sent <- sent_deadlines(fake)
+    expect_identical(
+      names(sent),
+      c(
+        "Config", "AnalyzePlan", "ExecutePlan", "ReleaseExecute", "AnalyzePlan",
+        "ExecutePlan", "ReleaseExecute", "Config", "ReleaseSession"
+      )
+    )
+    # A unary call gets the connection's seconds, the ReleaseSession of
+    # spark_disconnect() included; a stream, none; a release, which is best
+    # effort, at most 5 s.
+    for (i in seq_along(sent)) {
+      want <- switch(names(sent)[[i]],
+        ExecutePlan = NULL,
+        ReleaseExecute = min(d, 5),
+        d
+      )
+      expect_identical(sent[[i]], want, label = sprintf("deadline %s, call %d (%s)", d, i, names(sent)[[i]]))
+    }
+  }
+})

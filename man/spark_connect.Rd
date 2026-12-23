@@ -42,8 +42,10 @@ over the parameter of the same name in \code{url}.}
 valid in a URL: a named character vector, or a named list of single
 strings. A name may be given only once, in any case.}
 
-\item{deadline}{Seconds each call other than a query may take. The
-default is 30.}
+\item{deadline}{A positive number of seconds that each call other than
+a query may take, counted afresh for each call. The default is 30. A
+date-time is refused. The best-effort calls zuspark makes to clean up,
+the releases of a result, take at most 5 seconds.}
 
 \item{con}{A \code{zuspark_connection}.}
 
