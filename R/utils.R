@@ -10,6 +10,12 @@ is_string <- function(x, empty_ok = FALSE) {
     (empty_ok || nzchar(trimws(x)))
 }
 
+# A count as all its digits: format() would write 1e+05, and follow
+# `OutDec`, `scipen` and `digits` (#142).
+count_text <- function(x) {
+  sprintf("%.0f", x)
+}
+
 # A single string, number or logical as the text Spark reads: logicals as
 # "true"/"false", numbers in full (100000, not as.character()'s "1e+05")
 # and exactly, whatever OutDec or digits say (#104).

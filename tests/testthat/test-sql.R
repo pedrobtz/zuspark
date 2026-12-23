@@ -338,3 +338,30 @@ test_that("a re-run that fails leaves no rows or metrics of the run before it (#
     }
   }
 })
+
+test_that("a query's row count prints in full, and so do the counts in errors, in a hostile session too (#142)", {
+  local_replay("sql-query")
+  con <- replay_connect("sql-query")
+  q <- spark_sql(con, query_sql())
+  # Each execution answers for the operation the fixture was recorded with.
+  op <- decode_fixture("sql-query", 5, "request")$operation_id
+  local_mocked_bindings(new_operation_id = function() op)
+  check <- function() {
+    for (rows in list(list(1e5, "100000"), list(2^53, "9007199254740992"), list(1234567, "1234567"))) {
+      q$rows <- rows[[1]]
+      expect_output(print(q), sprintf("(last run: %s rows)", rows[[2]]), fixed = TRUE)
+    }
+    # A start_offset that is not the running total names both counts.
+    script_execution(con, list(edit_response(query_messages(), which_response(query_messages(), "arrow_batch"), function(x) {
+      x$arrow_batch$start_offset <- 1e5
+      x
+    })))
+    err <- expect_error(spark_collect(q), class = "zuspark_protocol_error")
+    expect_match(conditionMessage(err), "starts at row 100000, but 0 rows", fixed = TRUE)
+  }
+  check()
+  withr::local_options(OutDec = ",", scipen = -5, digits = 3)
+  withr::local_locale(c(LC_COLLATE = "C", LC_CTYPE = "C", LC_TIME = "C"))
+  check()
+  close_connection(con)
+})

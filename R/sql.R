@@ -127,8 +127,8 @@ spark_collect <- function(x, lossy = "error", to = NULL) {
       "zuspark_protocol_error",
       sprintf(
         "The server counted %s rows, but its batches hold %s.",
-        format(fetched$rows),
-        format(nrow(df))
+        count_text(fetched$rows),
+        count_text(nrow(df))
       )
     )
   }
@@ -165,7 +165,7 @@ print.zuspark_query <- function(x, ...) {
   runs <- if (is.null(x$rows)) {
     "not run yet"
   } else {
-    sprintf("last run: %s rows", format(x$rows))
+    sprintf("last run: %s rows", count_text(x$rows))
   }
   cat(sprintf("  on %s (%s)\n", x$con$url, runs))
   invisible(x)
@@ -234,8 +234,8 @@ fetch_batches <- function(x) {
         "zuspark_protocol_error",
         sprintf(
           "A batch starts at row %s, but %s rows came before it.",
-          format(offset),
-          format(rows)
+          count_text(offset),
+          count_text(rows)
         )
       )
     }
@@ -281,8 +281,8 @@ batch_rows <- function(batch) {
       "zuspark_protocol_error",
       sprintf(
         "The server counted %s rows in a batch that holds %s.",
-        sprintf("%.0f", claimed),
-        sprintf("%.0f", held)
+        count_text(claimed),
+        count_text(held)
       )
     )
   }
