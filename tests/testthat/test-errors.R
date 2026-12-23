@@ -130,3 +130,30 @@ test_that("a server without FetchErrorDetails keeps zugrpc's classes on its erro
   expect_match(conditionMessage(gone), "predates Spark 4.0", fixed = TRUE)
   close_connection(con)
 })
+
+test_that("Spark's JSON values parse whole: empty, and values that are not strings (#130)", {
+  # Spark 4.2.1's NESTED_AGGREGATE_FUNCTION has `messageParameters: {}`.
+  cnd <- as_zuspark_error(spark_status_condition(
+    error_class = "NESTED_AGGREGATE_FUNCTION",
+    sql_state = "42607",
+    parameters = "{}"
+  ))
+  expect_identical(cnd$message_parameters, character())
+  expect_identical(parse_json_strings("{}"), character())
+  expect_identical(parse_json_strings(" { } "), character())
+  expect_identical(parse_json_strings("[]"), character())
+  # Only the value that is not a string is skipped.
+  expect_identical(parse_json_strings('{"a":null}'), character())
+  expect_identical(parse_json_strings('{"a":"x","b":null}'), c(a = "x"))
+  expect_identical(parse_json_strings('{"a":"x","b":1}'), c(a = "x"))
+  expect_identical(parse_json_strings('{"a":1.5e3,"b":"z","c":true}'), c(b = "z"))
+  expect_identical(parse_json_strings('{"a":["x","y"],"b":"z"}'), c(b = "z"))
+  expect_identical(parse_json_strings('{"a":{"k":"v"},"b":"z"}'), c(b = "z"))
+  expect_identical(parse_json_strings('["a",null,1,["b"],{"c":"d"},"e"]'), c("a", "e"))
+  # Strings that look like structure are only strings.
+  expect_identical(parse_json_strings('{"a":"{\\"b\\":\\"c\\"}","d":"]"}'), c(a = '{"b":"c"}', d = "]"))
+  # Text that is not one JSON array or object gives no values, never an error.
+  for (bad in c('{"a":"x"', '{"a" "x"}', '["a" "b"]', '{"a":}', '{"a":"x",}', '["a",]', '{"a":"x"}x', '"abc"', "{", "[", "nul", '{1:"x"}', strrep("[", 10000))) {
+    expect_identical(parse_json_strings(bad), character(), label = bad)
+  }
+})
