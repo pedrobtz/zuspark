@@ -231,6 +231,41 @@ test_that("the client type follows PySpark's layout and limit", {
   expect_error(client_type(strrep("a", 2049)), class = "zuspark_url_error")
 })
 
+test_that("the user agent may have 2048 characters once quoted as PySpark quotes it (#117)", {
+  # PySpark 4.2.1: len(urllib.parse.quote(user_agent)) > 2048 is refused.
+  # quote() keeps letters, digits, '_.-~' and '/', and writes any other
+  # character as the %XX of each of its UTF-8 bytes. The corpus of #110
+  # holds PySpark's own verdicts on these lengths.
+  agent <- function(unit, cost, total) {
+    n <- total %/% cost
+    paste0(strrep(unit, n), strrep("a", total - n * cost))
+  }
+  check <- function() {
+    units <- list(c("a", 1), c("/", 1), c("~", 1), c("\u00e9", 6), c(" ", 3), c("!", 3), c("\u20ac", 9))
+    for (u in units) {
+      cost <- as.integer(u[[2L]])
+      for (total in c(2047L, 2048L)) {
+        expect_match(client_type(agent(u[[1L]], cost, total)), " zuspark/", label = paste(u[[1L]], total))
+      }
+      err <- condition_of(client_type(agent(u[[1L]], cost, 2049L)))
+      expect_s3_class(err, "zuspark_url_error")
+      expect_identical(err$part, "user_agent", label = u[[1L]])
+    }
+    mix <- paste0(strrep("\u00e9", 300), strrep("/", 248))
+    expect_match(client_type(mix), " zuspark/")
+    expect_error(client_type(paste0(mix, "a")), class = "zuspark_url_error")
+    # Marked after pasting: paste() would translate it to the locale's.
+    latin1 <- paste0(strrep("\xe9", 341), c("aa", "aaa"))
+    Encoding(latin1) <- "latin1"
+    expect_match(client_type(latin1[[1L]]), " zuspark/")
+    expect_error(client_type(latin1[[2L]]), class = "zuspark_url_error")
+  }
+  check()
+  withr::local_options(OutDec = ",", scipen = -5, digits = 3)
+  withr::local_locale(c(LC_COLLATE = "C", LC_CTYPE = "C", LC_TIME = "C"))
+  check()
+})
+
 test_that("the user id defaults to SPARK_USER, then USER", {
   withr::local_envvar(SPARK_USER = "spark-user", USER = "user")
   expect_identical(default_user_id(), "spark-user")

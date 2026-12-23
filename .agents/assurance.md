@@ -100,7 +100,7 @@ One row per limit the package enforces. "Straddled by" is the test of
 | ----- | ---- | ------------ |
 | inline release every 16 responses (`release_every`) | responses | gap #115 |
 | no progress across three reattaches | consecutive reattaches without a new response | gap #116 |
-| `user_agent` at most 2048 characters once percent-encoded | encoded characters | gap #117 |
+| `user_agent` at most 2048 characters once percent-encoded | encoded characters | test-session.R: the user agent may have 2048 characters once quoted as PySpark quotes it (#117) |
 | server at least Spark 3.5.0 | version | gap #118 |
 | port 0 to 65535 | port number | gap #119 |
 | `deadline` above 0, default 30 | seconds | gap #120 |

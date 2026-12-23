@@ -369,7 +369,9 @@ client_type <- function(user_agent = NULL) {
       "SPARK_CONNECT_USER_AGENT", "zuspark_url_error", "user_agent"
     )
   }
-  encoded <- nchar(utils::URLencode(user_agent, reserved = TRUE))
+  # paste() below would translate latin1 to the locale's encoding (#133).
+  user_agent <- utf8_text(user_agent, "`user_agent`", "zuspark_url_error", "user_agent")
+  encoded <- quoted_length(user_agent)
   if (encoded > 2048L) {
     zuspark_abort(
       "zuspark_url_error",
@@ -388,6 +390,16 @@ client_type <- function(user_agent = NULL) {
     paste0("os/", tolower(Sys.info()[["sysname"]])),
     paste0("r/", getRversion())
   )
+}
+
+# The length of Python's urllib.parse.quote(x), which PySpark limits:
+# letters, digits, '_.-~' and '/' are kept, and every other byte of the
+# UTF-8 text is written as %XX (#117). utils::URLencode(reserved = TRUE)
+# also escapes '/', and counts a latin1 byte once.
+quoted_length <- function(x) {
+  bytes <- as.integer(charToRaw(enc2utf8(x)))
+  kept <- bytes %in% c(utf8ToInt("_.-~/"), 48:57, 65:90, 97:122)
+  sum(kept) + 3L * sum(!kept)
 }
 
 default_user_id <- function() {
