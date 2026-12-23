@@ -75,7 +75,7 @@ jobs:
 
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          extra-packages: any::testthat, any::withr, any::DBI, any::dbplyr, any::dplyr
+          extra-packages: any::testthat, any::withr, any::DBI, any::DBItest, any::dbplyr, any::dplyr
 
       - name: Install
         run: R CMD INSTALL .
@@ -98,6 +98,9 @@ jobs:
         env:
           ZUSPARK_TEST_REMOTE: sc://127.0.0.1:15002
           ZUSPARK_TEST_REMOTE_CUT: sc://127.0.0.1:15003
+          # The restart test (#155) restarts the first server and waits
+          # for it to answer again.
+          ZUSPARK_TEST_RESTART: docker restart spark
           NOT_CRAN: "true"
         run: Rscript tools/ci-live-tests.R
 

@@ -3,7 +3,8 @@
 #' One function for the session's Spark SQL configuration, through Spark
 #' Connect's `Config` call. With no arguments it returns every setting.
 #' Unnamed strings name settings to read. Named arguments set settings, and
-#' a named `NULL` or `NA` unsets one, returning to the server's default.
+#' a named `NULL` or `NA` unsets one, returning to the server's default;
+#' `NaN` is not `NA` here, and is refused.
 #' The server's warnings, such as for a deprecated setting, become R
 #' warnings.
 #'
@@ -51,7 +52,19 @@ spark_config <- function(con, ...) {
 
   unset <- vapply(
     args,
-    function(v) is.null(v) || (length(v) == 1L && is.na(v)),
+    function(v) {
+      # is.na() on an integer64 needs bit64 loaded; its bits don't (#126).
+      if (inherits(v, "integer64")) {
+        v <- integer64_text(v)
+      }
+      # NULL and NA only: NaN, list(NA) and the like are values, and
+      # config_value() refuses them (#144).
+      is.null(v) ||
+        ((is.logical(v) || is.character(v) || is.numeric(v)) &&
+          length(v) == 1L &&
+          is.na(v) &&
+          !is.nan(v))
+    },
     logical(1)
   )
   values <- vapply(args[!unset], config_value, character(1))

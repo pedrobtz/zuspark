@@ -1,6 +1,8 @@
 # Sessions (design §7.2). A connection is an environment, so that the
-# server-side session id learnt from the first response, and the released
-# state, are shared by every copy of the object.
+# server-side session id learnt from the first response is shared by every
+# reference to it. What every copy of it in this R process shares, copies
+# that unserialize() made included, is in the `channels` registry: the
+# channel, the process that connected, and whether it was released.
 
 #' Connect to a Spark Connect server
 #'
@@ -9,6 +11,15 @@
 #' `Config` call and one `SparkVersion` call, and refuses servers older than
 #' Spark 3.5.0. `spark_disconnect()` releases the session on the server and
 #' closes the channel.
+#'
+#' A copy of the connection, or of a query or error holding it, that
+#' [unserialize()] makes in the same R session shares the connection's
+#' state: a release through either is seen by both, and the session stays
+#' open while a copy in use remains. A copy made in another R session can't
+#' reach the connection. A process forked from the one that connected
+#' (`parallel::mcparallel()`, say) may use the connection, but the session
+#' is its parent's: the child never releases it, and `spark_disconnect()`
+#' there closes only the child's view.
 #'
 #' @param url A connection string, `sc://host:port/;param=value;...`. It
 #'   defaults to the `SPARK_REMOTE` environment variable. The default port
@@ -19,21 +30,27 @@
 #'   `grpc_keepalive_timeout_ms` and `grpc_keepalive_without_calls`
 #'   (accepted and ignored, as PySpark does). Every other parameter is sent
 #'   as a header on every call.
-#' @param ... Named parameters appended to `url`, such as `token = "..."`.
+#' @param ... Named parameters added to those of `url`, before any query or
+#'   fragment, such as `token = "..."`.
 #' @param user_id,session_id,user_agent The user id sent with every call
 #'   (by default the `user_id` parameter, then `SPARK_USER`, then `USER`),
 #'   the session's id (a UUID; by default a new version 4 UUID), and the
 #'   text that starts the client type the server logs (by default
 #'   `SPARK_CONNECT_USER_AGENT`, then `"zuspark"`). Each takes precedence
 #'   over the parameter of the same name in `url`.
-#' @param headers Extra headers for every call, as a named character
-#'   vector, for names that are not valid in a URL.
-#' @param deadline Seconds each call other than a query may take. The
-#'   default is 30.
+#' @param headers Extra headers for every call, for names that are not
+#'   valid in a URL: a named character vector, or a named list of single
+#'   strings. A name may be given only once, in any case.
+#' @param deadline A positive number of seconds that each call other than
+#'   a query may take, counted afresh for each call. The default is 30. A
+#'   date-time is refused. The best-effort calls zuspark makes to clean up,
+#'   the releases of a result and the interrupt after an R interrupt, take
+#'   at most 5 seconds.
 #'
 #' @return `spark_connect()` returns a `zuspark_connection`.
-#'   `spark_disconnect()` returns `TRUE` invisibly, or `FALSE` if the
-#'   session was already released.
+#'   `spark_disconnect()` returns `TRUE` invisibly, also when the server
+#'   had already lost the session (after a restart, say) and in a forked
+#'   child, or `FALSE` if `spark_disconnect()` had already released it.
 #' @export
 #' @examplesIf nzchar(Sys.getenv("SPARK_REMOTE"))
 #' con <- spark_connect()
@@ -56,11 +73,31 @@ spark_connect <- function(
   }
   check_text_arg(user_id, "user_id")
   check_text_arg(user_agent, "user_agent")
+  # Sent in every request, as UTF-8 (#133).
+  if (!is.null(user_id)) {
+    user_id <- utf8_text(user_id, "`user_id`", "zuspark_url_error", "user_id")
+  }
+  if (!is.null(user_agent)) {
+    user_agent <- utf8_text(
+      user_agent,
+      "`user_agent`",
+      "zuspark_url_error",
+      "user_agent"
+    )
+  }
   check_deadline(deadline)
+  url <- utf8_text(url, "The connection string", "zuspark_url_error", "url")
   url <- append_url_params(url, list(...))
   u <- parse_spark_url(url)
 
-  user_id <- user_id %||% u$user_id %||% default_user_id()
+  user_id <- user_id %||%
+    u$user_id %||%
+    utf8_text(
+      default_user_id(),
+      "The user name",
+      "zuspark_url_error",
+      "user_id"
+    )
   session_id <- session_id %||% u$session_id %||% new_uuid()
   check_session_id(session_id)
   # A classed id, such as zuid's uuid, would never be identical() to the
@@ -68,6 +105,8 @@ spark_connect <- function(
   session_id <- as.character(unclass(session_id))
 
   metadata <- connection_metadata(u, headers)
+  credentials <- connection_credentials(u, metadata)
+  metadata <- metadata[tolower(names(metadata)) != "authorization"]
 
   con <- new.env(parent = emptyenv())
   con$url <- redact_url(url)
@@ -78,40 +117,54 @@ spark_connect <- function(
   con$client_type <- client_type(user_agent %||% u$user_agent)
   con$deadline <- deadline %||% 30
   con$transport <- getOption("zuspark.transport", grpc_transport)
-  # The channel holds the bearer token in its headers, so it is kept in the
-  # namespace's registry, not on the connection: a query or an error that
-  # is saved or sent to another process carries the connection, and with
-  # it only the key (#26).
+  # The channel holds the headers, which may carry credentials of their
+  # own, so it is kept in the namespace's registry, not on the connection:
+  # a query or an error that is saved or sent to another process carries
+  # the connection, and with it only the key (#26). The token itself goes
+  # to zugrpc as call credentials, which zugrpc keeps out of the channel
+  # (#163).
   con$channel_key <- new_uuid()
-  channels[[con$channel_key]] <- zugrpc::grpc_channel(
+  class(con) <- "zuspark_connection"
+  # Whatever ends the connect early, an error or an R interrupt, the
+  # channel is closed and forgotten, and the session released if Config
+  # answered, since Config made it (#37, #113).
+  connected <- FALSE
+  opened <- FALSE
+  on.exit(if (!connected) abandon_connection(con, opened))
+  channel <- zugrpc::grpc_channel(
     u$url,
     headers = if (length(metadata)) metadata,
+    credentials = credentials,
     keepalive = u$keepalive,
     max_message = u$max_message
   )
-  con$released <- FALSE
-  class(con) <- "zuspark_connection"
-  reg.finalizer(con, finalize_connection)
-
-  opened <- FALSE
-  tryCatch(
-    {
-      config_rpc(con, list(get_all = list()))
-      opened <- TRUE
-      con$spark_version <- version_rpc(con)
-    },
-    error = function(e) {
-      # Config made the session on the server: release it rather than
-      # leave it until the server's idle timeout (#37).
-      if (opened) {
-        try(release_session(con, deadline = 5), silent = TRUE)
-      }
-      close_connection(con)
-      stop(e)
-    }
-  )
+  hold_connection(con, new_connection_state(con$channel_key, channel))
+  config_rpc(con, list(get_all = list()))
+  opened <- TRUE
+  con$spark_version <- version_rpc(con)
   check_server_version(con)
+  connected <- TRUE
   con
+}
+
+# A connect that failed or was interrupted. The release has a short
+# deadline (cleanup_deadline()), and an error or an interrupt during it ends the release only:
+# the condition that ended the connect is the one the caller gets (#113).
+# The connection was never returned, so nothing else holds its state.
+abandon_connection <- function(con, opened) {
+  if (opened) {
+    tryCatch(
+      release_session(con, deadline = cleanup_deadline(con)),
+      error = function(e) NULL,
+      interrupt = function(e) NULL
+    )
+  }
+  close_connection(con)
+  key <- con$channel_key
+  if (exists(key, envir = channels, inherits = FALSE)) {
+    rm(list = key, envir = channels)
+  }
+  invisible()
 }
 
 #' @rdname spark_connect
@@ -130,11 +183,27 @@ spark_disconnect <- function(con, allow_reconnect = FALSE) {
   ) {
     zuspark_abort("zuspark_error", "`allow_reconnect` must be TRUE or FALSE.")
   }
-  if (isTRUE(con$released)) {
+  state <- connection_state(con)
+  if (!is.null(state) && state$released) {
     return(invisible(FALSE))
   }
+  # A copy made in another R session has no channel here, and says so
+  # rather than report a release it could not send (#26).
+  connection_channel(con)
   on.exit(close_connection(con))
-  release_session(con, allow_reconnect = isTRUE(allow_reconnect))
+  # A forked child shares the parent's session: it closes only its own
+  # view of the connection, and the parent's session stays open (#138).
+  if (!identical(state$pid, Sys.getpid())) {
+    return(invisible(TRUE))
+  }
+  tryCatch(
+    release_session(con, allow_reconnect = isTRUE(allow_reconnect)),
+    # A server that lost the session, a restart for one, has ended it:
+    # the release is done either way. Whether it can tell depends on
+    # whether a call since made it a fresh session, so the answer must
+    # not (#155).
+    zuspark_session_error = function(e) NULL
+  )
   invisible(TRUE)
 }
 
@@ -174,12 +243,15 @@ spark_session_id <- function(con) {
 
 #' @export
 print.zuspark_connection <- function(x, ...) {
-  state <- if (isTRUE(x$released)) {
+  state <- connection_state(x)
+  status <- if (is.null(state)) {
+    "not open in this R session"
+  } else if (state$released) {
     "released"
   } else {
     paste("Spark", x$spark_version %||% "?")
   }
-  cat(sprintf("<zuspark_connection> %s (%s)\n", x$url, state))
+  cat(sprintf("<zuspark_connection> %s (%s)\n", x$url, status))
   cat(sprintf("  session: %s\n", x$session_id))
   invisible(x)
 }
@@ -246,12 +318,20 @@ version_rpc <- function(con) {
   response$spark_version$version %||% ""
 }
 
+# The version's leading major.minor.patch, a missing patch read as 0:
+# "3.5.0-SNAPSHOT", "3.5.0.dev0" and "4.0.0." are 3.5.0 and 4.0.0, where
+# numeric_version() over the whole text read the last two as unknown or
+# as older (#144, #118). Anything else is an unknown version.
 check_server_version <- function(con) {
   version <- con$spark_version
-  number <- numeric_version(sub("[^0-9.].*$", "", version), strict = FALSE)
-  if (is.na(number) || number < "3.5.0") {
-    try(release_session(con, deadline = 5), silent = TRUE)
-    close_connection(con)
+  lead <- regmatches(version, regexpr("^[0-9]+\\.[0-9]+(\\.[0-9]+)?", version))
+  number <- if (length(lead)) {
+    numeric_version(
+      if (grepl("^[0-9]+\\.[0-9]+$", lead)) paste0(lead, ".0") else lead
+    )
+  }
+  if (is.null(number) || number < "3.5.0") {
+    # spark_connect() releases the session and closes the channel.
     zuspark_abort(
       "zuspark_version_error",
       sprintf(
@@ -293,36 +373,121 @@ release_session <- function(
 }
 
 close_connection <- function(con) {
-  con$released <- TRUE
-  key <- con$channel_key
-  if (!is.null(key) && exists(key, envir = channels, inherits = FALSE)) {
-    try(zugrpc::grpc_close(channels[[key]]), silent = TRUE)
-    rm(list = key, envir = channels)
+  close_channel(con$channel_key)
+}
+
+# Ends this process's use of a connection: every copy of it here sees it
+# released, and the channel is closed and dropped. The state stays in the
+# registry, without the channel, while a copy holds it, so that each says
+# "released"; finalize_connection() removes it.
+close_channel <- function(key) {
+  state <- registry_state(key)
+  if (is.null(state)) {
+    return(invisible())
+  }
+  state$released <- TRUE
+  if (!is.null(state$channel)) {
+    try(zugrpc::grpc_close(state$channel), silent = TRUE)
+    state$channel <- NULL
   }
   invisible()
 }
 
-# The connections' channels, by key; see spark_connect().
+# The connections' state, by key; see spark_connect(). One environment
+# per connection made in this R process, shared by every copy of the
+# connection here, the original and those unserialize() made (#141): the
+# zugrpc channel, the process that connected (#138), whether the session
+# was released, and the copies that hold it. It is never serialised: the
+# connection carries only the key.
 channels <- new.env(parent = emptyenv())
 
+new_connection_state <- function(key, channel) {
+  state <- new.env(parent = emptyenv())
+  state$channel <- channel
+  state$pid <- Sys.getpid()
+  state$released <- FALSE
+  state$holders <- list()
+  channels[[key]] <- state
+  state
+}
+
+registry_state <- function(key) {
+  if (!is.character(key) || length(key) != 1L || is.na(key)) {
+    return(NULL)
+  }
+  channels[[key]]
+}
+
+# The connection's state in this R process, or NULL when it has none here:
+# it was made in another R session, or every copy of it here is gone. A
+# copy that unserialize() made in this session is a holder from its first
+# use, so that the session outlives the original while the copy is in use;
+# R runs no code when the copy is made, so a copy never used is not one
+# (#141, design §7.2).
+connection_state <- function(con, hold = TRUE) {
+  state <- registry_state(con$channel_key)
+  if (!is.null(state) && hold && !is_holder(con, state)) {
+    hold_connection(con, state)
+  }
+  state
+}
+
+# Each holder carries a token, an empty environment: a copy that
+# unserialize() made carries a copy of it, which is not identical() to
+# the one in the registry.
+hold_connection <- function(con, state) {
+  token <- new.env(parent = emptyenv())
+  con$holder <- token
+  state$holders <- c(state$holders, list(token))
+  reg.finalizer(con, finalize_connection)
+  invisible(con)
+}
+
+is_holder <- function(con, state) {
+  token <- con$holder
+  is.environment(token) &&
+    any(vapply(state$holders, identical, logical(1), token))
+}
+
+# TRUE when the connection is not open here: released, or not in this R
+# session at all.
+is_released <- function(con) {
+  state <- connection_state(con)
+  is.null(state) || state$released
+}
+
 connection_channel <- function(con) {
-  key <- con$channel_key
-  if (is.null(key) || !exists(key, envir = channels, inherits = FALSE)) {
+  state <- connection_state(con)
+  if (is.null(state) || is.null(state$channel)) {
     zuspark_abort(
       "zuspark_session_error",
       "This connection has no channel in this R session: it was closed, or made in another session. Reconnect with `spark_connect()`."
     )
   }
-  channels[[key]]
+  state$channel
 }
 
-# Best effort, as PySpark's: a short deadline, and never an error from a
-# finalizer.
+# Called when a holder is collected. The last one releases the session,
+# best effort as PySpark's (a short deadline, and never an error from a
+# finalizer), closes the channel and removes the state. In a forked child
+# it does nothing: the session, and the connection the child inherited,
+# are the parent's (#138).
 finalize_connection <- function(con) {
-  if (!isTRUE(con$released)) {
-    try(release_session(con, deadline = 5), silent = TRUE)
+  state <- connection_state(con, hold = FALSE)
+  if (is.null(state) || !identical(state$pid, Sys.getpid())) {
+    return(invisible())
+  }
+  token <- con$holder
+  others <- Filter(function(h) !identical(h, token), state$holders)
+  if (length(others)) {
+    state$holders <- others
+    return(invisible())
+  }
+  if (!state$released) {
+    try(release_session(con, deadline = cleanup_deadline(con)), silent = TRUE)
     close_connection(con)
   }
+  rm(list = con$channel_key, envir = channels)
   invisible()
 }
 
@@ -338,7 +503,12 @@ check_connection <- function(con) {
 
 check_open <- function(con) {
   check_connection(con)
-  if (isTRUE(con$released)) {
+  state <- connection_state(con)
+  if (is.null(state)) {
+    # Made in another R session, or every copy here is gone (#26, #141).
+    connection_channel(con)
+  }
+  if (state$released) {
     zuspark_abort(
       "zuspark_session_error",
       "This session was released by `spark_disconnect()`. Reconnect with `spark_connect()`."
@@ -352,9 +522,23 @@ check_open <- function(con) {
 # to 2048 characters once percent-encoded.
 client_type <- function(user_agent = NULL) {
   if (is.null(user_agent)) {
-    user_agent <- Sys.getenv("SPARK_CONNECT_USER_AGENT", "zuspark")
+    # Empty is unset, as SPARK_USER is in default_user_id() (#144).
+    env <- Sys.getenv("SPARK_CONNECT_USER_AGENT")
+    user_agent <- utf8_text(
+      if (nzchar(env)) env else "zuspark",
+      "SPARK_CONNECT_USER_AGENT",
+      "zuspark_url_error",
+      "user_agent"
+    )
   }
-  encoded <- nchar(utils::URLencode(user_agent, reserved = TRUE))
+  # paste() below would translate latin1 to the locale's encoding (#133).
+  user_agent <- utf8_text(
+    user_agent,
+    "`user_agent`",
+    "zuspark_url_error",
+    "user_agent"
+  )
+  encoded <- quoted_length(user_agent)
   if (encoded > 2048L) {
     zuspark_abort(
       "zuspark_url_error",
@@ -373,6 +557,16 @@ client_type <- function(user_agent = NULL) {
     paste0("os/", tolower(Sys.info()[["sysname"]])),
     paste0("r/", getRversion())
   )
+}
+
+# The length of Python's urllib.parse.quote(x), which PySpark limits:
+# letters, digits, '_.-~' and '/' are kept, and every other byte of the
+# UTF-8 text is written as %XX (#117). utils::URLencode(reserved = TRUE)
+# also escapes '/', and counts a latin1 byte once.
+quoted_length <- function(x) {
+  bytes <- as.integer(charToRaw(enc2utf8(x)))
+  kept <- bytes %in% c(utf8ToInt("_.-~/"), 48:57, 65:90, 97:122)
+  sum(kept) + 3L * sum(!kept)
 }
 
 default_user_id <- function() {
@@ -401,6 +595,18 @@ append_url_params <- function(url, params) {
       "Parameters in `...` must be named, such as `token = \"...\"`."
     )
   }
+  # A key is written as given (keys are not percent-decoded), so one that
+  # would end the parameter, the path or the string can't be written.
+  bad_key <- grepl("[;=/?#]", keys)
+  if (any(bad_key)) {
+    url_abort(
+      "parameter",
+      sprintf(
+        "Parameter name '%s' in `...` can't contain ';', '=', '/', '?' or '#'; pass it in `headers`.",
+        keys[bad_key][[1L]]
+      )
+    )
+  }
   values <- vapply(
     params,
     function(v) {
@@ -415,6 +621,13 @@ append_url_params <- function(url, params) {
     },
     character(1)
   )
+  # Percent-encoded as UTF-8, as the parser decodes them (#133).
+  values <- utf8_text(
+    values,
+    "A parameter in `...`",
+    "zuspark_url_error",
+    "parameter"
+  )
   params_tail <- paste0(
     ";",
     keys,
@@ -422,38 +635,112 @@ append_url_params <- function(url, params) {
     vapply(values, utils::URLencode, "", reserved = TRUE),
     collapse = ""
   )
-  # Parameters follow the path's ';'; a URL without a path gets "/".
-  authority_end <- regexpr("/", substr(url, 6L, nchar(url)), fixed = TRUE)
-  if (authority_end < 0L) {
-    url <- paste0(url, "/")
+  # Parameters follow the path's ';', and go before a query or fragment,
+  # which the parser drops (#128); a URL without a path gets "/".
+  end <- regexpr("[?#]", url)
+  head <- if (end > 0L) substr(url, 1L, end - 1L) else url
+  tail <- if (end > 0L) substr(url, end, nchar(url)) else ""
+  if (!grepl("/", substr(head, 6L, nchar(head)), fixed = TRUE)) {
+    head <- paste0(head, "/")
   }
-  paste0(url, params_tail)
+  paste0(head, params_tail, tail)
 }
 
-# The headers sent on every call: the string's unreserved parameters, then
-# `headers`, then the bearer token, as PySpark's access-token credentials
-# send it.
+# The headers sent on every call: the string's unreserved parameters,
+# then `headers`. The bearer token is not one of them: see
+# connection_credentials().
 connection_metadata <- function(u, headers = NULL) {
-  metadata <- check_header_text(c(u$headers, check_headers(headers)))
-  if (!is.null(u$token)) {
-    metadata[["authorization"]] <- paste("Bearer", u$token)
-  }
-  metadata
+  check_header_text(c(u$headers, check_headers(headers)))
 }
 
-# A header gRPC can send: the name an HTTP token, the value printable
-# ASCII. zugrpc refuses the rest with its own error class; zuspark names
-# the header instead.
+# The token, as PySpark's access-token credentials send it, or an
+# `authorization` header of the caller's own, becomes zugrpc call
+# credentials: zugrpc refuses `authorization` in a channel's headers, which
+# are saved with the channel (#163). Like zugrpc, zuspark sends credentials
+# only over TLS or to the loopback host.
+connection_credentials <- function(u, metadata) {
+  is_auth <- tolower(names(metadata)) == "authorization"
+  if (!is.null(u$token) && any(is_auth)) {
+    url_abort(
+      "headers",
+      "Both `token` and an 'authorization' header are given: pass only one."
+    )
+  }
+  if (sum(is_auth) > 1L) {
+    url_abort("headers", "Header 'authorization' is given more than once.")
+  }
+  value <- if (!is.null(u$token)) {
+    paste("Bearer", u$token)
+  } else if (any(is_auth)) {
+    unname(metadata[is_auth])
+  }
+  if (is.null(value)) {
+    return(NULL)
+  }
+  if (
+    !u$tls &&
+      !u$host %in% c("localhost", "[::1]") &&
+      !grepl("^127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$", u$host)
+  ) {
+    url_abort(
+      "use_ssl",
+      "Credentials are sent only over TLS or to localhost: add 'use_ssl=true' to the connection string."
+    )
+  }
+  if (!is.null(u$token)) {
+    zugrpc::grpc_bearer_token(u$token)
+  } else {
+    zugrpc::grpc_call_credentials(function(method) c(authorization = value))
+  }
+}
+
+# A header zugrpc can send: the name letters, digits, '_', '.' or '-',
+# not one gRPC or HTTP/2 reserves and not a -bin name, whose value would
+# have to be bytes; the value printable ASCII. zugrpc refuses the rest
+# with its own error class (#103); zuspark names the header instead.
+grpc_reserved_headers <- c(
+  "te",
+  "content-type",
+  "content-length",
+  "accept-encoding",
+  "connection",
+  "keep-alive",
+  "proxy-connection",
+  "transfer-encoding",
+  "upgrade",
+  "host"
+)
+
 check_header_text <- function(headers) {
-  bad_name <- !grepl("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$", names(headers))
-  bad_value <- !grepl("^[\\x20-\\x7E\t]*$", headers, perl = TRUE)
+  keys <- tolower(names(headers))
+  bad_name <- !grepl("^[0-9a-z_.-]+$", keys) |
+    startsWith(keys, "grpc-") |
+    endsWith(keys, "-bin") |
+    keys %in% grpc_reserved_headers
+  bad_value <- !grepl(
+    "^[\\x20-\\x7E]*\\z",
+    headers,
+    perl = TRUE,
+    useBytes = TRUE
+  )
   bad <- bad_name | bad_value
   if (any(bad)) {
     url_abort(
       "headers",
       sprintf(
-        "Header '%s' can't be sent: a name must be letters, digits or !#$%%&'*+.^_`|~-, and a value printable ASCII.",
+        "Header '%s' can't be sent: a name must be letters, digits, '_', '.' or '-', not one gRPC reserves or a -bin name, and a value printable ASCII.",
         names(headers)[bad][[1L]]
+      )
+    )
+  }
+  # gRPC names are case-insensitive, and zugrpc refuses one given twice.
+  repeated <- duplicated(tolower(names(headers)))
+  if (any(repeated)) {
+    url_abort(
+      "headers",
+      sprintf(
+        "Header '%s' is given more than once.",
+        names(headers)[repeated][[1L]]
       )
     )
   }
@@ -471,41 +758,72 @@ check_text_arg <- function(x, name) {
   invisible(x)
 }
 
-# NULL, a positive number of seconds, or a date-time to stop at.
+# NULL, or a positive, finite number of seconds (Inf is refused here, not
+# at the first call, #144): the budget of each call, counted
+# afresh for each. A date-time is refused: zugrpc reads one as the instant
+# the call ends, so stored on the connection it would end every call made
+# after it, the releases included (#139).
 check_deadline <- function(deadline) {
   ok <- is.null(deadline) ||
-    (length(deadline) == 1L &&
-      inherits(deadline, "POSIXct") &&
-      !is.na(deadline)) ||
     (is.numeric(deadline) &&
+      !is.object(deadline) &&
       length(deadline) == 1L &&
-      !is.na(deadline) &&
+      is.finite(deadline) &&
       deadline > 0)
   if (!ok) {
     url_abort(
       "deadline",
-      "`deadline` must be NULL, a positive number of seconds, or a date-time."
+      "`deadline` must be NULL or a positive, finite number of seconds, the budget of each call; not a date-time."
     )
   }
   invisible(deadline)
 }
 
+# The deadline of a call made to clean up, best effort, whose failure the
+# caller never sees: a release, or the Interrupt after an R interrupt. 5 s,
+# as the finaliser's, or the connection's own when that is shorter (#139,
+# #147).
+cleanup_deadline <- function(con) {
+  min(con$deadline, 5)
+}
+
+# `headers` as a named character vector. A list is taken only when each
+# element is one string, with the list's own names: unlist() would name
+# list(x = c("a", "b")) x1 and x2, and coerce numbers (#131).
 check_headers <- function(headers) {
-  if (is.null(headers)) {
+  if (
+    is.null(headers) ||
+      (!length(headers) && (is.character(headers) || is.list(headers)))
+  ) {
     return(character())
   }
-  if (is.list(headers)) {
-    headers <- unlist(headers)
-  }
-  if (
-    !is.character(headers) ||
-      is.null(names(headers)) ||
-      any(!nzchar(names(headers)))
-  ) {
-    zuspark_abort(
-      "zuspark_error",
-      "`headers` must be a named character vector."
+  if (is.list(headers) && !is.object(headers)) {
+    single <- vapply(
+      headers,
+      function(h) is.character(h) && length(h) == 1L,
+      logical(1)
+    )
+    if (!all(single)) {
+      url_abort(
+        "headers",
+        "Each element of a `headers` list must be a single string."
+      )
+    }
+    headers <- stats::setNames(
+      vapply(
+        headers,
+        function(h) as.character(unclass(h)),
+        character(1),
+        USE.NAMES = FALSE
+      ),
+      names(headers)
     )
   }
-  headers
+  keys <- names(headers)
+  if (
+    !is.character(headers) || is.null(keys) || anyNA(keys) || any(!nzchar(keys))
+  ) {
+    url_abort("headers", "`headers` must be a named character vector.")
+  }
+  stats::setNames(as.character(headers), keys)
 }

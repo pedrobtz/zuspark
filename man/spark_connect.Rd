@@ -28,7 +28,8 @@ turns TLS on, except to \code{localhost} without \code{use_ssl}), \code{use_ssl}
 (accepted and ignored, as PySpark does). Every other parameter is sent
 as a header on every call.}
 
-\item{...}{Named parameters appended to \code{url}, such as \code{token = "..."}.}
+\item{...}{Named parameters added to those of \code{url}, before any query or
+fragment, such as \code{token = "..."}.}
 
 \item{user_id, session_id, user_agent}{The user id sent with every call
 (by default the \code{user_id} parameter, then \code{SPARK_USER}, then \code{USER}),
@@ -37,11 +38,15 @@ text that starts the client type the server logs (by default
 \code{SPARK_CONNECT_USER_AGENT}, then \code{"zuspark"}). Each takes precedence
 over the parameter of the same name in \code{url}.}
 
-\item{headers}{Extra headers for every call, as a named character
-vector, for names that are not valid in a URL.}
+\item{headers}{Extra headers for every call, for names that are not
+valid in a URL: a named character vector, or a named list of single
+strings. A name may be given only once, in any case.}
 
-\item{deadline}{Seconds each call other than a query may take. The
-default is 30.}
+\item{deadline}{A positive number of seconds that each call other than
+a query may take, counted afresh for each call. The default is 30. A
+date-time is refused. The best-effort calls zuspark makes to clean up,
+the releases of a result and the interrupt after an R interrupt, take
+at most 5 seconds.}
 
 \item{con}{A \code{zuspark_connection}.}
 
@@ -51,8 +56,9 @@ session.}
 }
 \value{
 \code{spark_connect()} returns a \code{zuspark_connection}.
-\code{spark_disconnect()} returns \code{TRUE} invisibly, or \code{FALSE} if the
-session was already released.
+\code{spark_disconnect()} returns \code{TRUE} invisibly, also when the server
+had already lost the session (after a restart, say) and in a forked
+child, or \code{FALSE} if \code{spark_disconnect()} had already released it.
 }
 \description{
 \code{spark_connect()} opens a session on a Spark Connect endpoint: it builds
@@ -60,6 +66,16 @@ the gRPC channel the connection string describes, proves it with one
 \code{Config} call and one \code{SparkVersion} call, and refuses servers older than
 Spark 3.5.0. \code{spark_disconnect()} releases the session on the server and
 closes the channel.
+}
+\details{
+A copy of the connection, or of a query or error holding it, that
+\code{\link[=unserialize]{unserialize()}} makes in the same R session shares the connection's
+state: a release through either is seen by both, and the session stays
+open while a copy in use remains. A copy made in another R session can't
+reach the connection. A process forked from the one that connected
+(\code{parallel::mcparallel()}, say) may use the connection, but the session
+is its parent's: the child never releases it, and \code{spark_disconnect()}
+there closes only the child's view.
 }
 \examples{
 \dontshow{if (nzchar(Sys.getenv("SPARK_REMOTE"))) withAutoprint(\{ # examplesIf}

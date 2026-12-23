@@ -7,8 +7,22 @@ zuspark_abort <- function(class, message, ..., parent = NULL, call = NULL) {
     message,
     ...,
     parent = parent,
-    class = c(class, "zuspark_error"),
+    # unique(): zuspark_abort("zuspark_error", ...) is one class, not two
+    # (#156).
+    class = unique(c(class, "zuspark_error")),
     call = call
   )
   stop(cnd)
+}
+
+# A warning of zuspark's own: `class`, then zuspark_warning, so that a
+# caller can muffle or test it by class (#122).
+zuspark_warn <- function(class, message, ...) {
+  cnd <- warningCondition(
+    message,
+    ...,
+    class = unique(c(class, "zuspark_warning")),
+    call = NULL
+  )
+  warning(cnd)
 }

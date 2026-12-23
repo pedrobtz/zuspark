@@ -54,7 +54,7 @@ test_that("live: no server on the port is a transport error", {
 
 test_that("live: a released session refuses every verb", {
   con <- spark_connect(live_remote())
-  withr::defer(if (!isTRUE(con$released)) spark_disconnect(con))
+  withr::defer(if (!is_released(con)) spark_disconnect(con))
   q <- spark_sql(con, "SELECT 1 AS x")
   expect_true(spark_disconnect(con))
   expect_error(spark_sql(con, "SELECT 1"), class = "zuspark_session_error")

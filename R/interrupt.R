@@ -25,7 +25,9 @@ spark_interrupt <- function(con, x = NULL) {
   con <- unwrap_con(con)
   check_open(con)
   if (inherits(x, "zuspark_query")) {
-    if (!identical(x$con, con)) {
+    # By key: a copy of the query, unserialised in this session, is a
+    # query of the same connection (#141).
+    if (!identical(x$con$channel_key, con$channel_key)) {
       zuspark_abort(
         "zuspark_error",
         "`x` is a query of another connection; interrupt it on that one (#35)."
@@ -66,14 +68,22 @@ interrupt_rpc <- function(con, operation_id = NULL, deadline = con$deadline) {
 }
 
 # Called when an R interrupt reached a running execution: cancel the
-# stream, interrupt the operation on the server, and raise.
-interrupt_execution <- function(con, op, stream) {
-  try(stream$cancel(), silent = TRUE)
+# stream, if one is open, interrupt the operation on the server, and
+# raise. The Interrupt is cleanup, as the release after it: each takes a
+# short deadline, so that Ctrl-C against a server that stopped answering
+# returns in seconds, not twice the connection's budget (#147).
+interrupt_execution <- function(con, op, stream = NULL) {
+  if (!is.null(stream)) {
+    try(stream$cancel(), silent = TRUE)
+  }
   failure <- NULL
-  ids <- tryCatch(interrupt_rpc(con, op), error = function(e) {
-    failure <<- e
-    character()
-  })
+  ids <- tryCatch(
+    interrupt_rpc(con, op, deadline = cleanup_deadline(con)),
+    error = function(e) {
+      failure <<- e
+      character()
+    }
+  )
   what <- if (!is.null(failure)) {
     # The Interrupt call itself failed: the job may still be running (#55).
     sprintf(

@@ -47,3 +47,27 @@ test_that("live: range(10^8) through a server that cuts its streams, every row o
   expect_identical(sum(df$id), (1e8 - 1) * 1e8 / 2)
   expect_identical(anyDuplicated(df$id), 0L)
 })
+
+test_that("live: a statement silent for longer than three cut streams completes (#149)", {
+  remote <- Sys.getenv("ZUSPARK_TEST_REMOTE_CUT")
+  skip_if(!nzchar(remote), "ZUSPARK_TEST_REMOTE_CUT is not set")
+  con <- spark_connect(remote)
+  withr::defer(spark_disconnect(con))
+  # No progress reports, so each stream of the ~6 s statement ends after
+  # the server's 1 s with nothing in it.
+  spark_config(con, spark.connect.progress.reportInterval = "-1")
+  slow <- "CAST(CASE WHEN java_method('java.lang.Thread', 'sleep', 600L) IS NULL THEN id ELSE id END AS INT)"
+  spark_sql(con, "DROP TABLE IF EXISTS zuspark_live_stall")
+  spark_sql(con, "CREATE TABLE zuspark_live_stall (a INT) USING parquet")
+  withr::defer(spark_sql(con, "DROP TABLE IF EXISTS zuspark_live_stall"), priority = "first")
+
+  # A command: the INSERT runs once, whole.
+  spark_sql(con, sprintf("INSERT INTO zuspark_live_stall SELECT %s FROM range(0, 10, 1, 1)", slow))
+  n <- spark_collect(spark_sql(con, "SELECT CAST(count(*) AS INT) AS n FROM zuspark_live_stall"))$n
+  expect_identical(n, 10L)
+
+  # A query, through more empty streams than the three a cut may repeat.
+  q <- spark_sql(con, sprintf("SELECT %s AS x FROM range(0, 10, 1, 1)", slow))
+  expect_identical(sort(spark_collect(q)$x), 0:9)
+  expect_gte(q$reattaches, 3L)
+})
