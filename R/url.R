@@ -262,6 +262,16 @@ spark_url_settings <- function(host, port, params) {
   if (!is.null(session_id)) {
     check_session_id(session_id)
   }
+  # Checked as the arguments are, whichever one wins (#144).
+  for (key in c("user_id", "user_agent")) {
+    value <- get(key)
+    if (!is.null(value) && !is_string(value)) {
+      url_abort(
+        key,
+        sprintf("Parameter '%s' is empty: give a value, or leave the parameter out.", key)
+      )
+    }
+  }
 
   # zugrpc's ranges, checked here so that a value outside them is a
   # zuspark_url_error, not zugrpc's argument error (#103): max_message is
@@ -328,12 +338,15 @@ uuid_pattern <- "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0
 
 check_session_id <- function(session_id) {
   if (!is_string(session_id) || !grepl(uuid_pattern, session_id)) {
+    # One line, whatever the length (#144).
+    shown <- if (is.character(session_id) && length(session_id) == 1L) {
+      sprintf("'%s'", session_id)
+    } else {
+      sprintf("a %s vector of length %d", typeof(session_id), length(session_id))
+    }
     url_abort(
       "session_id",
-      sprintf(
-        "Parameter 'session_id' must be a UUID, not '%s'.",
-        format(session_id)
-      )
+      sprintf("Parameter 'session_id' must be a UUID, not %s.", shown)
     )
   }
   invisible(session_id)

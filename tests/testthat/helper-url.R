@@ -51,11 +51,12 @@ pyspark_url_differences <- data.frame(
     ";x-a=1;X-A=2$",
     ";x-a=(%00|%zz|a%2)$",
     ";x-a=%E9$",
-    "^sc://(h|\\[::1\\]):0/?$"
+    "^sc://(h|\\[::1\\]):0/?$",
+    ";user_id=$"
   ),
   part = c(
     "host", "parameter", "session_id", "token", "token", "headers", "headers",
-    "parameter", "parameter", "port"
+    "parameter", "parameter", "port", "user_id"
   ),
   why = c(
     "zugrpc takes a host of letters, digits, '.', '_' and '-', or IPv6 without a zone id (#103)",
@@ -67,7 +68,8 @@ pyspark_url_differences <- data.frame(
     "gRPC names are case-insensitive, and zugrpc refuses a repeat (#103)",
     "an invalid percent-escape or %00 would change the value (#31)",
     "a percent-escape must be UTF-8, which unquote() replaces with U+FFFD (#133)",
-    "nothing listens on port 0, and zugrpc refuses it (#119)"
+    "nothing listens on port 0, and zugrpc refuses it (#119)",
+    "an empty user id is refused in the string as the `user_id` argument refuses it (#144)"
   ),
   stringsAsFactors = FALSE
 )

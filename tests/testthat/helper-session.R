@@ -77,3 +77,17 @@ sent_deadlines <- function(log, from = 1L) {
   calls <- calls[calls >= from]
   stats::setNames(log$deadlines[calls], log$methods[calls])
 }
+
+# A fake server hook that reports Spark `version` (#118, #144).
+version_hook <- function(version) {
+  list(AnalyzePlan = function(request, default) {
+    if (is.null(request$spark_version)) {
+      return(default())
+    }
+    encode_response(list(
+      session_id = request$session_id,
+      server_side_session_id = fake_server_side_session_id,
+      spark_version = list(version = version)
+    ), "AnalyzePlan")
+  })
+}

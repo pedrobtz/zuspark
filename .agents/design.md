@@ -390,7 +390,8 @@ rows that still carries the schema (both checked on 4.2.1).
 *Decided 2026-11-05 (Stage 1):* `spark_config(con)` returns every
 setting as a named character vector; unnamed strings read those
 settings (`NA` for one without a value); `name = value` sets, a named
-`NULL` or `NA` unsets, and returns the previous values invisibly, so
+`NULL` or `NA` unsets (*2026-12-23, #144:* only those; `NaN` and
+`list(NA)` are refused as values), and returns the previous values invisibly, so
 that passing them back restores the session, as with `options()`.
 Mixing reads and sets in one call is an error. The server's `warnings`
 become R warnings. `spark_version()` is the string the server reported
@@ -441,7 +442,13 @@ sc://host:port/;param1=value;param2=value
   defaults to `SPARK_USER`, then `USER`, then (on Windows, which sets
   neither) `Sys.info()[["user"]]`; `session_id` to a fresh version 4
   UUID from `zuid`; the user agent to `SPARK_CONNECT_USER_AGENT`, as in
-  PySpark, then `zuspark`.
+  PySpark, then `zuspark`. *2026-12-23 (#144):* an empty
+  `SPARK_CONNECT_USER_AGENT` is unset, as an empty `SPARK_USER` is, and an
+  empty (or blank) `user_id` or `user_agent` in the string is a
+  `zuspark_url_error`, as the arguments refuse `""`, even when an argument
+  overrides it. PySpark takes `;user_id=` and sends an empty user id; the
+  difference is listed in the #110 corpus test. Reason: one check for a
+  value, whichever route gives it.
 
 `spark_connect()` takes the string, `...` as named parameters appended
 to it, and `headers` for names that are not valid in a URL. A malformed
@@ -519,7 +526,13 @@ released connection.
 the credential and the session, and one `AnalyzePlan.SparkVersion`. A
 server older than 3.5.0 is refused with `zuspark_version_error` (D7): it
 lacks `Interrupt`, reattachable execution and `ReleaseExecute`, and its
-`SqlCommand` has no `input` field (§7.3). A 3.5 server works with two
+`SqlCommand` has no `input` field (§7.3). *Decided 2026-12-23 (#144,
+#118):* the version is its leading `major.minor.patch`, a missing patch
+read as 0: `3.5.0-SNAPSHOT`, `3.5.0.dev0` and `4.0.0.` are 3.5.0 and
+4.0.0, and `4.0` is 4.0.0; text with no leading `major.minor`, the empty
+string included, is an unknown version and refused. Reason:
+`numeric_version()` over the whole text read `3.5.0.dev0` as older than
+3.5.0 and `4.0.0.` as unknown. A 3.5 server works with two
 RPCs missing: `ReleaseSession` and `FetchErrorDetails` return
 `UNIMPLEMENTED`, which `spark_disconnect()` and the error path treat as
 "not available", not as failure.

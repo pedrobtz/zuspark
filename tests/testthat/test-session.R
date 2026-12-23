@@ -805,3 +805,95 @@ test_that("each call of a session gets its own budget from connect to disconnect
     }
   }
 })
+
+test_that("an empty user_id or user_agent in the string is refused as the argument is, and an empty SPARK_CONNECT_USER_AGENT is unset (#144)", {
+  fake <- local_fake_spark()
+  for (part in c("user_id", "user_agent")) {
+    for (value in c("", "%20", "%20%20")) {
+      url <- sprintf("sc://fake.invalid/;%s=%s", part, value)
+      # Refused whatever the argument says, as every part of the string is.
+      for (args in list(list(), stats::setNames(list("zuspark"), part))) {
+        err <- condition_of(do.call(spark_connect, c(list(url), args)))
+        expect_s3_class(err, "zuspark_url_error")
+        expect_identical(err$part, part, label = paste(url, length(args)))
+      }
+    }
+  }
+  expect_identical(fake$methods, character())
+
+  # Unset, as an empty SPARK_USER is: the client type starts "zuspark".
+  withr::local_envvar(SPARK_CONNECT_USER_AGENT = "")
+  con <- fake_connect()
+  expect_match(fake$requests[[1]]$client_type, "^zuspark zuspark/")
+  close_connection(con)
+})
+
+test_that("only NULL and NA unset a setting; NaN and list(NA) are refused (#144)", {
+  fake <- local_fake_spark()
+  con <- fake_connect()
+  unset <- list(NULL, NA, NA_character_, NA_integer_, NA_real_)
+  for (v in unset) {
+    from <- length(fake$requests) + 1L
+    spark_config(con, a.b = v)
+    sent <- fake$requests[-seq_len(from - 1L)]
+    expect_identical(sent[[2]]$operation$unset$keys, "a.b", label = deparse(v))
+  }
+  refused <- list(NaN, list(NA), list(NULL), NA_real_ + 0i, c(NA, NA), Inf)
+  for (v in refused) {
+    from <- length(fake$requests)
+    expect_error(spark_config(con, a.b = v), class = "zuspark_error")
+    expect_identical(length(fake$requests), from, label = deparse(v))
+  }
+  close_connection(con)
+})
+
+test_that("the server's version is read from its leading major.minor.patch, straddling 3.5.0 (#144, #118)", {
+  accepted <- c("3.5.0", "3.5.1", "3.5.0-SNAPSHOT", "3.5.0.dev0", "4.0.0.", "4.0", "3.10.0", "4.2.1")
+  refused <- c("3.4.9", "3.4.99", "3.4", "3", "4", "", "x", "v4.2.1", ".3.5.0")
+  for (v in accepted) {
+    fake <- local_fake_spark(hooks = version_hook(v))
+    con <- fake_connect()
+    expect_identical(spark_version(con), v)
+    close_connection(con)
+  }
+  for (v in refused) {
+    fake <- local_fake_spark(hooks = version_hook(v))
+    err <- condition_of(fake_connect())
+    expect_s3_class(err, "zuspark_version_error")
+    expect_identical(err$version, v, label = v)
+    # The session Config made is released.
+    expect_identical(fake$methods, c("Config", "AnalyzePlan", "ReleaseSession"), label = v)
+  }
+})
+
+test_that("a session id of the wrong length is a url error with one message, on every route (#144)", {
+  id <- fixture_session_id("connect")
+  fake <- local_fake_spark()
+  for (bad in list(c(id, id), character(), NA_character_, 1)) {
+    for (route in c("spark_connect", "spark_connect_databricks")) {
+      err <- condition_of(if (route == "spark_connect") {
+        spark_connect("sc://fake.invalid", session_id = bad)
+      } else {
+        spark_connect_databricks("dbc-1.cloud.databricks.com", "dapi-x", session_id = bad)
+      })
+      label <- paste(route, deparse(bad))
+      expect_s3_class(err, "zuspark_url_error")
+      expect_identical(err$part, "session_id", label = label)
+      expect_length(conditionMessage(err), 1L)
+    }
+  }
+  expect_identical(fake$methods, character())
+})
+
+test_that("an infinite deadline is refused before anything is sent, on every route (#144)", {
+  fake <- local_fake_spark()
+  routes <- deadline_routes()
+  for (route in names(routes)) {
+    for (d in c(Inf, -Inf)) {
+      err <- condition_of(routes[[route]](d))
+      expect_s3_class(err, "zuspark_url_error")
+      expect_identical(err$part, "deadline", label = paste(route, d))
+    }
+  }
+  expect_identical(fake$methods, character())
+})

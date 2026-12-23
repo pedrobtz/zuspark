@@ -568,3 +568,20 @@ test_that("an open DBI result stays open when the next query or statement fails 
   expect_true(DBI::dbIsValid(res2))
   expect_identical(DBI::dbFetch(res2), data.frame(a = 1L))
 })
+
+test_that("dbConnect() with `con` refuses a url or parameters it would ignore (#144)", {
+  skip_if_not_installed("DBI")
+  fake <- local_fake_spark()
+  con <- fake_connect()
+  sent <- length(fake$methods)
+  for (args in list(list(token = "x"), list(deadline = 5), list("sc://other.invalid"), list(url = "sc://other.invalid"))) {
+    expect_error(
+      do.call(DBI::dbConnect, c(list(spark_driver()), args, list(con = con))),
+      class = "zuspark_error"
+    )
+  }
+  expect_identical(length(fake$methods), sent)
+  # `con` alone wraps the connection.
+  expect_identical(DBI::dbConnect(spark_driver(), con = con)@con, con)
+  close_connection(con)
+})

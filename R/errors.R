@@ -140,11 +140,16 @@ spark_error_details <- function(err, con = err$con) {
     zuspark_abort("zuspark_error", "`err` must be a `zuspark_sql_error`.")
   }
   check_open(con)
-  if (is.na(err$error_id %||% NA)) {
+  id <- err$error_id
+  if (is.null(id) || (length(id) == 1L && is.na(id))) {
     zuspark_abort(
       "zuspark_error",
       "This error has no error id: the server keeps details only with `spark.sql.connect.enrichError.enabled` on."
     )
+  }
+  # One the caller changed, say: a zuspark_error, not R's own (#144).
+  if (!is_string(id)) {
+    zuspark_abort("zuspark_error", "The error's `error_id` must be a single, non-empty string.")
   }
   request <- c(session_fields(con), list(error_id = err$error_id))
   response <- tryCatch(

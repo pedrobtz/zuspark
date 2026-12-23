@@ -19,8 +19,8 @@ package; dbplyr, for \code{tbl()}, uses its own 'Spark SQL' translation.
 \details{
 \code{dbConnect(spark_driver(), url, ...)} passes \code{url} and \code{...} to
 \code{\link[=spark_connect]{spark_connect()}}; \code{dbConnect(spark_driver(), con = con)} wraps a
-connection made already, such as one from \code{\link[=spark_connect_databricks]{spark_connect_databricks()}}.
-Every \verb{spark_*()} function also accepts the DBI connection.
+connection made already, such as one from \code{\link[=spark_connect_databricks]{spark_connect_databricks()}},
+and takes no other argument. Every \verb{spark_*()} function also accepts the DBI connection.
 
 Results follow zuspark's types: a value R cannot hold exactly is an error
 unless \code{lossy} says otherwise. Pass \code{lossy} to \code{dbGetQuery()} or

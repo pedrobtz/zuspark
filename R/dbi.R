@@ -16,8 +16,8 @@
 #'
 #' `dbConnect(spark_driver(), url, ...)` passes `url` and `...` to
 #' [spark_connect()]; `dbConnect(spark_driver(), con = con)` wraps a
-#' connection made already, such as one from [spark_connect_databricks()].
-#' Every `spark_*()` function also accepts the DBI connection.
+#' connection made already, such as one from [spark_connect_databricks()],
+#' and takes no other argument. Every `spark_*()` function also accepts the DBI connection.
 #'
 #' Results follow zuspark's types: a value R cannot hold exactly is an error
 #' unless `lossy` says otherwise. Pass `lossy` to `dbGetQuery()` or
@@ -330,6 +330,14 @@ define_dbi <- function(ns) {
       zuspark_abort(
         "zuspark_error",
         sprintf("`dbConnect()` takes no `%s` for Spark: see `?spark_connect` for what it takes.", foreign[[1L]])
+      )
+    }
+    # The connection is made already: a url or parameters given with it
+    # would be dropped without a word (#144).
+    if (!is.null(con) && (!missing(url) || ...length())) {
+      zuspark_abort(
+        "zuspark_error",
+        "`dbConnect()` with `con` takes no `url` or other arguments, which it would ignore: pass them to `spark_connect()`."
       )
     }
     con <- con %||% spark_connect(url, ...)

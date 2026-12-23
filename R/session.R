@@ -303,10 +303,17 @@ version_rpc <- function(con) {
   response$spark_version$version %||% ""
 }
 
+# The version's leading major.minor.patch, a missing patch read as 0:
+# "3.5.0-SNAPSHOT", "3.5.0.dev0" and "4.0.0." are 3.5.0 and 4.0.0, where
+# numeric_version() over the whole text read the last two as unknown or
+# as older (#144, #118). Anything else is an unknown version.
 check_server_version <- function(con) {
   version <- con$spark_version
-  number <- numeric_version(sub("[^0-9.].*$", "", version), strict = FALSE)
-  if (is.na(number) || number < "3.5.0") {
+  lead <- regmatches(version, regexpr("^[0-9]+\\.[0-9]+(\\.[0-9]+)?", version))
+  number <- if (length(lead)) {
+    numeric_version(if (grepl("^[0-9]+\\.[0-9]+$", lead)) paste0(lead, ".0") else lead)
+  }
+  if (is.null(number) || number < "3.5.0") {
     # spark_connect() releases the session and closes the channel.
     zuspark_abort(
       "zuspark_version_error",
@@ -498,8 +505,10 @@ check_open <- function(con) {
 # to 2048 characters once percent-encoded.
 client_type <- function(user_agent = NULL) {
   if (is.null(user_agent)) {
+    # Empty is unset, as SPARK_USER is in default_user_id() (#144).
+    env <- Sys.getenv("SPARK_CONNECT_USER_AGENT")
     user_agent <- utf8_text(
-      Sys.getenv("SPARK_CONNECT_USER_AGENT", "zuspark"),
+      if (nzchar(env)) env else "zuspark",
       "SPARK_CONNECT_USER_AGENT", "zuspark_url_error", "user_agent"
     )
   }
@@ -699,7 +708,8 @@ check_text_arg <- function(x, name) {
   invisible(x)
 }
 
-# NULL, or a positive number of seconds: the budget of each call, counted
+# NULL, or a positive, finite number of seconds (Inf is refused here, not
+# at the first call, #144): the budget of each call, counted
 # afresh for each. A date-time is refused: zugrpc reads one as the instant
 # the call ends, so stored on the connection it would end every call made
 # after it, the releases included (#139).
@@ -708,12 +718,12 @@ check_deadline <- function(deadline) {
     (is.numeric(deadline) &&
       !is.object(deadline) &&
       length(deadline) == 1L &&
-      !is.na(deadline) &&
+      is.finite(deadline) &&
       deadline > 0)
   if (!ok) {
     url_abort(
       "deadline",
-      "`deadline` must be NULL or a positive number of seconds, the budget of each call; not a date-time."
+      "`deadline` must be NULL or a positive, finite number of seconds, the budget of each call; not a date-time."
     )
   }
   invisible(deadline)

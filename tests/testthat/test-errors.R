@@ -285,3 +285,16 @@ test_that("error details whose root or cause is out of range are a protocol erro
     expect_s3_class(details_of(bad[[name]]), "zuspark_protocol_error")
   }
 })
+
+test_that("an error id that is not one string is a zuspark_error, and nothing is sent (#144)", {
+  fake <- local_fake_spark()
+  con <- fake_connect()
+  sent <- length(fake$methods)
+  for (id in list(c("a", "b"), character(), NA_character_, "", 1)) {
+    err <- as_zuspark_error(spark_status_condition())
+    err$error_id <- id
+    expect_error(spark_error_details(err, con), class = "zuspark_error")
+  }
+  expect_identical(length(fake$methods), sent)
+  close_connection(con)
+})
