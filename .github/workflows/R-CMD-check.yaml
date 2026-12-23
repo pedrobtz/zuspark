@@ -27,6 +27,9 @@ jobs:
       # schedule, on a manual dispatch, and on a pull request labelled
       # `full-ci`.
       profile: auto
+      # zuhttp from CRAN on macOS: PPM's arm64 binary does not load
+      # (pedrobtz/zuhttp#364). See tools/ci-binaries.R.
+      pre-install: Rscript tools/ci-binaries.R
       # CRAN's NOSUGGESTS and NOLD flavours, in the full profile: zuspark
       # has Suggests (testthat, withr and the exact-type packages) whose
       # absence must not break a check.
