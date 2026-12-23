@@ -207,7 +207,9 @@ test_that("a stream that never progresses is a protocol error", {
   con$transport <- function(con, method, bytes, deadline, streaming = FALSE) {
     switch(method,
       ExecutePlan = replay_stream(first),
-      ReattachExecute = replay_stream(list()),
+      # Cut, not ended cleanly: a clean, empty stream is reattached
+      # without limit (#149).
+      ReattachExecute = replay_stream(list(grpc_transport_condition())),
       ReleaseExecute = release
     )
   }
@@ -494,4 +496,77 @@ test_that("the inline release straddles 16 and 32 responses (#115)", {
   expect_identical(srv$requests[[2]]$last_response_id, result$ids[[10]])
   expect_identical(sent_releases(srv), c(paste("until", result$ids[[16]]), "all"))
   close_connection(con)
+})
+
+test_that("three reattaches cut before a new response end the execution, counted from the first reattach (#136, #116)", {
+  recorded <- query_messages()
+  cut <- list(grpc_transport_condition())
+  # The first stream is cut before any response, or after three; then `n`
+  # reattaches are cut before a new response, then one brings the rest.
+  starts <- list(
+    before = list(first = cut, rest = recorded),
+    after = list(first = c(recorded[1:3], cut), rest = recorded[-(1:3)])
+  )
+  for (start in names(starts)) {
+    for (n in 2:4) {
+      label <- sprintf("%d stalls %s the first response", n, start)
+      local_replay("sql-query")
+      con <- replay_connect("sql-query")
+      q <- spark_sql(con, query_sql())
+      srv <- script_execution(con, c(list(starts[[start]]$first), rep(list(cut), n), list(starts[[start]]$rest)))
+      df <- tryCatch(spark_collect(q), error = identity)
+      if (n < 3L) {
+        expect_identical(nrow(df), 5L, label = label)
+        expect_identical(srv$methods, c("ExecutePlan", rep("ReattachExecute", n + 1L), "ReleaseExecute"), label = label)
+      } else {
+        expect_s3_class(df, "zuspark_protocol_error")
+        expect_identical(srv$methods, c("ExecutePlan", rep("ReattachExecute", 3L), "ReleaseExecute"), label = label)
+      }
+      expect_identical(sent_releases(srv), "all", label = label)
+      close_connection(con)
+    }
+  }
+
+  # Progress ends a row: two stalls, a stream with new responses, two more.
+  local_replay("sql-query")
+  con <- replay_connect("sql-query")
+  q <- spark_sql(con, query_sql())
+  srv <- script_execution(con, list(c(recorded[1:3], cut), cut, cut, c(recorded[4:6], cut), cut, cut, recorded[-(1:6)]))
+  expect_identical(spark_collect(q)$id, as.numeric(0:4))
+  expect_identical(sum(srv$methods == "ReattachExecute"), 6L)
+  close_connection(con)
+
+  # A re-sent ExecutePlan, after OPERATION_NOT_FOUND, is a reattach too.
+  not_found <- list(grpc_status_condition("INTERNAL", "[INVALID_HANDLE.OPERATION_NOT_FOUND] The handle is invalid."))
+  local_replay("sql-query")
+  con <- replay_connect("sql-query")
+  q <- spark_sql(con, query_sql())
+  srv <- script_execution(con, c(list(cut), rep(list(not_found, cut), 4L)))
+  expect_error(spark_collect(q), class = "zuspark_protocol_error")
+  expect_identical(srv$methods, c("ExecutePlan", rep(c("ReattachExecute", "ExecutePlan"), 3L), "ReleaseExecute"))
+  close_connection(con)
+})
+
+test_that("a stream that ends cleanly with nothing new is reattached, however often (#149)", {
+  recorded <- query_messages()
+  cut <- list(grpc_transport_condition())
+  clean <- list()
+  cases <- list(
+    # Five clean, empty reattaches, before the first response and after.
+    before = list(clean, clean, clean, clean, clean, clean, recorded),
+    after = list(recorded[1:3], clean, clean, clean, clean, clean, recorded[-(1:3)]),
+    # A clean end breaks a row of cuts.
+    mixed = list(c(recorded[1:3], cut), cut, cut, clean, cut, cut, recorded[-(1:3)])
+  )
+  for (name in names(cases)) {
+    local_replay("sql-query")
+    con <- replay_connect("sql-query")
+    q <- spark_sql(con, query_sql())
+    srv <- script_execution(con, cases[[name]])
+    df <- tryCatch(spark_collect(q), error = identity)
+    expect_identical(df$id, as.numeric(0:4), label = name)
+    expect_identical(q$reattaches, 6L, label = name)
+    expect_identical(srv$methods, c("ExecutePlan", rep("ReattachExecute", 6L), "ReleaseExecute"), label = name)
+    close_connection(con)
+  }
 })

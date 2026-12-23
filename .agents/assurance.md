@@ -99,7 +99,7 @@ One row per limit the package enforces. "Straddled by" is the test of
 | Limit | Unit | Straddled by |
 | ----- | ---- | ------------ |
 | inline release every 16 responses (`release_every`) | responses | test-execute.R: the inline release straddles 16 and 32 responses (#115) |
-| no progress across three reattaches | consecutive reattaches without a new response | gap #116 |
+| no progress across three reattaches | consecutive reattaches cut before a new response (a clean, empty stream is not one, #149) | test-execute.R: three reattaches cut before a new response end the execution, counted from the first reattach (#136, #116); test-live-sql.R: live: a statement silent for longer than three cut streams completes (#149) |
 | `user_agent` at most 2048 characters once percent-encoded | encoded characters | test-session.R: the user agent may have 2048 characters once quoted as PySpark quotes it (#117) |
 | server at least Spark 3.5.0 | version | gap #118 |
 | port 1 to 65535 (Python's parser takes 0; zugrpc does not) | port number | test-url.R: the port is 1 to 65535, read as Python reads it (#119) |

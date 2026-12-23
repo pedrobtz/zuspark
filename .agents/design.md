@@ -602,14 +602,34 @@ user's, not the release's.
 *Decided 2026-11-05 (Stage 2):* `k` is 16. A cut stream reattaches;
 three reattaches in a row that bring no new response are a
 `zuspark_protocol_error`, so a server that keeps ending streams cannot
-loop forever. A transport failure (`zugrpc_error_transport`) mid-stream
-counts as a cut; any other status ends the execution. Measured against
+loop forever (amended 2026-12-23, below). A transport failure
+(`zugrpc_error_transport`) mid-stream counts as a cut; any other status
+ends the execution. Measured against
 Spark 4.2.1 with `senderMaxStreamDuration=1s` and
 `senderMaxStreamSize=1m`: `range(10^8)` reattached 787 times and arrived
 whole in 65 s. The server buffers a result until the client releases
 it, and produces faster than a client reads, so that run needs a driver
 heap above Spark's default 1 GiB (3 GiB in `live.yaml`); PySpark meets
 the same limit.
+
+*Decided 2026-12-23 (#149, #136):* a stream that ends cleanly without
+`ResultComplete` and without a new response is not a stall. Spark ends
+every stream after `senderMaxStreamDuration` whether or not it has
+anything to send, so while a statement works without progress reports
+(`spark.connect.progress.reportInterval = -1`, which a session may set,
+or any Spark 3.5, which sends none) an empty, clean stream is its normal
+answer. Counting those failed a 6-second `INSERT` after 3 s on the
+cutting server, and the release-all that followed cancelled it (#149).
+PySpark 4.2.1 has no such limit: `reattach.py`'s `_has_next()`
+reattaches on a clean end in a bare `while not has_next:` loop, and only
+exceptions go to its retry policy. So only a reattach whose stream is
+cut (`zugrpc_error_transport`) before a new response counts as a stall;
+three in a row are the `zuspark_protocol_error`, and a reattach that
+brings a new response or ends cleanly ends the row. The count starts at
+the first reattach, since the ExecutePlan stream is not one (#136), and a
+re-sent ExecutePlan after `OPERATION_NOT_FOUND` counts as the reattach it
+replaces. A statement that never ends is stopped by an R interrupt,
+which reaches the server as `InterruptRequest` (§7.9).
 
 *Found by zugrpc's tests against Spark 4.2.1, 2026-11-05:* Spark sends
 `ResultComplete` only when the request sets reattachable execution in

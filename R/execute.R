@@ -89,12 +89,26 @@ execute_plan <- function(
       try(stream$cancel(), silent = TRUE)
       break
     }
-    # The stream ended, or failed, without ResultComplete: reattach.
-    stalled <- if (run$responses > before) 0L else stalled + 1L
+    # The stream ended, or was cut, without ResultComplete: reattach. A
+    # reattach whose stream is cut before a new response is a stall, and
+    # three in a row end the execution; the ExecutePlan stream is not a
+    # reattach (#136). A stream that ends cleanly with nothing new is how
+    # Spark answers while a statement works without progress reports, so
+    # it is reattached however often it comes, as PySpark does, and ends a
+    # row of stalls (#149).
+    cut <- inherits(ended, "condition")
+    stalled <- if (run$reattaches > 0L && cut && run$responses == before) {
+      stalled + 1L
+    } else {
+      0L
+    }
     if (stalled > 2L) {
       zuspark_abort(
         "zuspark_protocol_error",
-        sprintf("Operation %s made no progress across three reattaches.", op),
+        sprintf(
+          "Operation %s made no progress across three reattaches: each stream was cut before a new response.",
+          op
+        ),
         operation_id = op
       )
     }
