@@ -38,8 +38,9 @@ text that starts the client type the server logs (by default
 \code{SPARK_CONNECT_USER_AGENT}, then \code{"zuspark"}). Each takes precedence
 over the parameter of the same name in \code{url}.}
 
-\item{headers}{Extra headers for every call, as a named character
-vector, for names that are not valid in a URL.}
+\item{headers}{Extra headers for every call, for names that are not
+valid in a URL: a named character vector, or a named list of single
+strings. A name may be given only once, in any case.}
 
 \item{deadline}{Seconds each call other than a query may take. The
 default is 30.}

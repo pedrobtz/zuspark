@@ -287,6 +287,31 @@ test_that("invalid connect arguments are zuspark errors naming the part", {
   }
 })
 
+test_that("`headers` arrives with the names and values given, or is refused (#131)", {
+  refused <- list(
+    list(x = c("a", "b")), list(a = list(b = "1")), list(a = "1", b = 2L), c(a = 1),
+    list(a = NULL), list(a = NA_character_), c(a = NA_character_), list("1"), "1",
+    c(a = "1", a = "2"), list(a = "1", a = "2"), c(a = "1", A = "2"), factor(c(a = "x"))
+  )
+  for (h in refused) {
+    err <- condition_of(connect_channel("sc://fixture.invalid", headers = h))
+    expect_s3_class(err, "zuspark_url_error")
+    expect_identical(err$part, "headers", label = deparse(h))
+  }
+  accepted <- list(
+    list(given = character(), sent = character()),
+    list(given = list(), sent = character()),
+    list(given = list(a = "1", `x-b` = "2"), sent = c(a = "1", `x-b` = "2")),
+    list(given = c(`X-Team` = "a b"), sent = c(`x-team` = "a b"))
+  )
+  for (case in accepted) {
+    got <- connect_channel("sc://fixture.invalid", headers = case$given)
+    expect_identical(unname(got$ch$headers), unname(case$sent), label = deparse(case$given))
+    expect_identical(names(got$ch$headers) %||% character(), names(case$sent) %||% character())
+    close_connection(got$con)
+  }
+})
+
 test_that("a header parameter in the string is checked like `headers`", {
   err <- tryCatch(spark_connect("sc://fixture.invalid/;x-bad=a%0Ab"), error = identity)
   expect_s3_class(err, "zuspark_url_error")

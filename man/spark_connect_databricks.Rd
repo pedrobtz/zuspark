@@ -30,8 +30,9 @@ spark_connect_databricks(
 UUID. On serverless compute it is also sent as
 \code{x-databricks-session-id}.}
 
-\item{headers}{Extra headers for every call, as a named character
-vector, for names that are not valid in a URL.}
+\item{headers}{Extra headers for every call, for names that are not
+valid in a URL: a named character vector, or a named list of single
+strings. A name may be given only once, in any case.}
 }
 \value{
 A \code{zuspark_connection}.

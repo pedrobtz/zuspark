@@ -27,8 +27,9 @@
 #'   text that starts the client type the server logs (by default
 #'   `SPARK_CONNECT_USER_AGENT`, then `"zuspark"`). Each takes precedence
 #'   over the parameter of the same name in `url`.
-#' @param headers Extra headers for every call, as a named character
-#'   vector, for names that are not valid in a URL.
+#' @param headers Extra headers for every call, for names that are not
+#'   valid in a URL: a named character vector, or a named list of single
+#'   strings. A name may be given only once, in any case.
 #' @param deadline Seconds each call other than a query may take. The
 #'   default is 30.
 #'
@@ -512,6 +513,14 @@ check_header_text <- function(headers) {
       )
     )
   }
+  # gRPC names are case-insensitive, and zugrpc refuses one given twice.
+  repeated <- duplicated(tolower(names(headers)))
+  if (any(repeated)) {
+    url_abort(
+      "headers",
+      sprintf("Header '%s' is given more than once.", names(headers)[repeated][[1L]])
+    )
+  }
   headers
 }
 
@@ -545,22 +554,26 @@ check_deadline <- function(deadline) {
   invisible(deadline)
 }
 
+# `headers` as a named character vector. A list is taken only when each
+# element is one string, with the list's own names: unlist() would name
+# list(x = c("a", "b")) x1 and x2, and coerce numbers (#131).
 check_headers <- function(headers) {
-  if (is.null(headers)) {
+  if (is.null(headers) || (!length(headers) && (is.character(headers) || is.list(headers)))) {
     return(character())
   }
-  if (is.list(headers)) {
-    headers <- unlist(headers)
-  }
-  if (
-    !is.character(headers) ||
-      is.null(names(headers)) ||
-      any(!nzchar(names(headers)))
-  ) {
-    zuspark_abort(
-      "zuspark_error",
-      "`headers` must be a named character vector."
+  if (is.list(headers) && !is.object(headers)) {
+    single <- vapply(headers, function(h) is.character(h) && length(h) == 1L, logical(1))
+    if (!all(single)) {
+      url_abort("headers", "Each element of a `headers` list must be a single string.")
+    }
+    headers <- stats::setNames(
+      vapply(headers, function(h) as.character(unclass(h)), character(1), USE.NAMES = FALSE),
+      names(headers)
     )
   }
-  headers
+  keys <- names(headers)
+  if (!is.character(headers) || is.null(keys) || anyNA(keys) || any(!nzchar(keys))) {
+    url_abort("headers", "`headers` must be a named character vector.")
+  }
+  stats::setNames(as.character(headers), keys)
 }
