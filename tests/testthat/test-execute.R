@@ -613,3 +613,19 @@ test_that("a response sent again after a reattach is skipped, with start_offset 
     close_connection(con)
   }
 })
+
+test_that("a stream takes no deadline, and execute_plan() returns only what its callers read (#157)", {
+  recorded <- query_messages()
+  local_replay("sql-query")
+  con <- replay_connect("sql-query", deadline = 7)
+  q <- spark_sql(con, query_sql())
+  srv <- script_execution(con, list(c(recorded[1:3], list(grpc_transport_condition())), recorded[4:length(recorded)]))
+  run <- execute_plan(con, list(root = q$relation))
+  expect_identical(srv$methods, c("ExecutePlan", "ReattachExecute", "ReleaseExecute"))
+  # A stream's deadline would cover the whole result (design §7.9).
+  expect_identical(srv$deadlines, list(NULL, NULL, 5))
+  expect_named(run, c("reattaches", "skipped", "metrics", "observed_metrics"))
+  expect_identical(run$reattaches, 1L)
+  expect_false(is.null(run$metrics))
+  close_connection(con)
+})

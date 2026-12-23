@@ -29,10 +29,10 @@ response_header_fields <- c(
 )
 
 # Runs `plan` and calls `on_response(response)` for each response that
-# carries an `arrow_batch` or a `sql_command_result`; the schema, metrics
-# and progress responses are kept on the returned list instead. Returns a list of `operation_id`,
-# `responses` (how many), `reattaches`, `skipped` (responses of unknown
-# types), `schema`, `metrics` and `observed_metrics`.
+# carries an `arrow_batch` or a `sql_command_result`, and
+# `on_operation(op)` with the operation id before it starts. Returns what
+# fetch_batches() keeps on the query: `reattaches`, `skipped` (responses
+# of unknown types), `metrics` and `observed_metrics` (#157).
 execute_plan <- function(
   con,
   plan,
@@ -52,7 +52,6 @@ execute_plan <- function(
   run$reattaches <- 0L
   run$skipped <- 0L
   run$complete <- FALSE
-  run$schema <- NULL
   run$metrics <- NULL
   run$observed_metrics <- list()
 
@@ -125,11 +124,8 @@ execute_plan <- function(
   # ends. Not a retry: the release is sent once.
   release_best_effort(con, op, all = TRUE)
   list(
-    operation_id = op,
-    responses = run$responses,
     reattaches = run$reattaches,
     skipped = run$skipped,
-    schema = run$schema,
     metrics = run$metrics,
     observed_metrics = run$observed_metrics
   )
@@ -197,9 +193,6 @@ read_execute_stream <- function(con, op, stream, run, on_response) {
     run$responses <- run$responses + 1L
 
     members <- setdiff(names(response), response_header_fields)
-    if (!is.null(response$schema)) {
-      run$schema <- response$schema
-    }
     if (!is.null(response$metrics)) {
       run$metrics <- response$metrics
     }

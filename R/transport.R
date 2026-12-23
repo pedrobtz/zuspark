@@ -31,18 +31,13 @@ spark_rpc <- function(
 }
 
 # A server-streaming call: returns a list of `next_response`, which returns
-# the next decoded response or NULL at the end, and `cancel`.
-spark_stream <- function(
-  con,
-  method,
-  request,
-  request_type,
-  response_type,
-  deadline = NULL
-) {
+# the next decoded response or NULL at the end, and `cancel`. It has no
+# deadline: one would cover the whole stream, so the whole result (design
+# §7.9); an R interrupt is what ends one (#157).
+spark_stream <- function(con, method, request, request_type, response_type) {
   bytes <- encode_request(request, request_type)
   stream <- with_zuspark_errors(
-    con$transport(con, method, bytes, deadline, streaming = TRUE),
+    con$transport(con, method, bytes, NULL, streaming = TRUE),
     con
   )
   recorder <- stream_recorder(method, bytes)

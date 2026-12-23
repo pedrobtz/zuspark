@@ -890,6 +890,18 @@ release-all after it, are cleanup too: each takes `min(deadline, 5)`
 seconds, so Ctrl-C against a server that stopped answering returns in
 about ten seconds rather than twice the connection's budget.
 `spark_interrupt()` is the user's own call and keeps `deadline`.
+*Decided 2026-12-23 (#157, with #139):* no verb takes a `deadline` in
+0.1.0, and a query's streams have none: on a stream it would bound the
+whole result rather than one wait, until zuhttp#173 gives zugrpc a
+per-read timeout. An R interrupt, or `spark_interrupt()`, is what ends a
+query. `spark_stream()`'s `deadline`, which no caller set, is gone, and
+`interrupt_rpc()`'s is now set (#147). A query's run figures, `metrics`,
+`observed_metrics`, `skipped` and `reattaches`, stay internal fields of
+the `zuspark_query`, with no exported accessor until `summary()` is
+designed (§16); `execute_plan()` returns only those, not the
+`operation_id`, `responses` and `schema` no caller read. Reason: the
+smallest change that leaves no parameter nothing sets, and no API added
+before its shape is decided.
 
 *From zugrpc, 2026-11-05:* a deadline is seconds or a `POSIXct`. On a
 stream it is checked before each read, so a server that stalls
