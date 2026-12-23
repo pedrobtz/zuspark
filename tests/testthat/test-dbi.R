@@ -585,3 +585,12 @@ test_that("dbConnect() with `con` refuses a url or parameters it would ignore (#
   expect_identical(DBI::dbConnect(spark_driver(), con = con)@con, con)
   close_connection(con)
 })
+
+test_that("the driver's client.version is the protocol's Spark version as the connection writes it (#156)", {
+  skip_if_not_installed("DBI")
+  version <- DBI::dbGetInfo(spark_driver())$client.version
+  expect_identical(version, sub("^v", "", zuspark_info()$spark))
+  expect_match(version, "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+  # The client type the server logs says the same.
+  expect_match(client_type("x"), paste0(" spark/", version, " "), fixed = TRUE)
+})

@@ -298,3 +298,34 @@ test_that("an error id that is not one string is a zuspark_error, and nothing is
   expect_identical(length(fake$methods), sent)
   close_connection(con)
 })
+
+test_that("every class zuspark_abort() is called with gives a class vector without repeats (#156)", {
+  # Each literal first argument of a zuspark_abort() call in the
+  # namespace's functions, those defined inside them included.
+  classes <- character()
+  # An empty argument, as in x[, 1] or a formal without a default, is the
+  # empty symbol, which can't be passed on: skipped.
+  walk_parts <- function(parts) {
+    for (i in seq_along(parts)) if (!identical(as.character(parts[i]), "")) walk(parts[[i]])
+  }
+  walk <- function(x) {
+    if (is.call(x)) {
+      if (identical(x[[1L]], as.name("zuspark_abort")) && length(x) > 1L && is.character(x[[2L]])) {
+        classes <<- c(classes, x[[2L]])
+      }
+      walk_parts(as.list(x)[-1L])
+    } else if (is.expression(x) || is.pairlist(x) || is.list(x)) {
+      walk_parts(as.list(x))
+    }
+  }
+  ns <- asNamespace("zuspark")
+  for (name in ls(ns, all.names = TRUE)) {
+    f <- get(name, envir = ns)
+    if (is.function(f) && !is.primitive(f)) walk(body(f))
+  }
+  expect_gt(length(classes), 50L)
+  for (cls in unique(classes)) {
+    cnd <- tryCatch(zuspark_abort(cls, "m"), error = identity)
+    expect_identical(class(cnd), unique(c(cls, "zuspark_error", "error", "condition")), label = cls)
+  }
+})

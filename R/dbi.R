@@ -81,7 +81,9 @@ dbi_lossy <- function(lossy = NULL) lossy %||% getOption("zuspark.lossy", "error
 
 # Spark SQL's quoting: identifiers in backticks, strings in single quotes
 # with backslash escapes (spark.sql.parser.escapedStringLiterals is off by
-# default, so a backslash escapes and '' would be two literals).
+# default, so a backslash escapes). A doubled '' also reads as one quote on
+# Spark 4.2.1 (`SELECT 'it''s'` is it's), but the backslash is the escape
+# Spark documents, so it is the one written (#156).
 #
 # Spark substitutes ${name}, ${env:NAME} and ${system:name} in a
 # statement's text before parsing it (spark.sql.variable.substitute, on by
@@ -319,7 +321,7 @@ define_dbi <- function(ns) {
   setMethod(methods::show, "ZusparkDriver", function(object) cat("<ZusparkDriver>\n"))
   setMethod(methods::show, "ZusparkConnection", function(object) print(object@con))
   setMethod(DBI::dbGetInfo, "ZusparkDriver", function(dbObj, ...) {
-    list(driver.version = utils::packageVersion("zuspark"), client.version = descriptor_version()[["spark"]])
+    list(driver.version = utils::packageVersion("zuspark"), client.version = sub("^v", "", descriptor_version()[["spark"]]))
   })
   setMethod(DBI::dbIsValid, "ZusparkDriver", function(dbObj, ...) TRUE)
   setMethod(DBI::dbDataType, "ZusparkDriver", data_type)
