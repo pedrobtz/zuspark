@@ -247,3 +247,50 @@ test_that("the port is 1 to 65535, read as Python reads it (#119)", {
   expect_s3_class(err, "zuspark_url_error")
   expect_false(inherits(err, "zugrpc_error"))
 })
+
+test_that("sc:// strings are read as PySpark's DefaultChannelBuilder 4.2.1 reads them (#110)", {
+  rows <- pyspark_urls()
+  expect_gt(nrow(rows), 200L)
+  expect_true(all(rows$pyspark == "4.2.1"))
+  prefix <- "PySparkValueError: [INVALID_CONNECT_URL] Invalid URL for Spark Connect: "
+  differs <- matrix(FALSE, nrow(rows), nrow(pyspark_url_differences))
+  for (i in seq_len(nrow(rows))) {
+    r <- rows[i, ]
+    label <- r$url
+    z <- tryCatch(zuspark_reads(r$url), error = identity)
+    refused <- nzchar(r$error) || identical(r$session_id, "ERROR") || identical(r$user_agent_ok, "FALSE")
+    if (refused) {
+      expect_s3_class(z, "zuspark_url_error")
+      # The scheme and path messages are PySpark's, word for word.
+      if (inherits(z, "condition") && grepl("The URL must start with|The path component", r$error)) {
+        expect_identical(paste0(prefix, conditionMessage(z)), r$error, label = label)
+      }
+      next
+    }
+    differs[i, ] <- vapply(pyspark_url_differences$pattern, grepl, logical(1), x = r$url, perl = TRUE)
+    if (any(differs[i, ])) {
+      expect_s3_class(z, "zuspark_url_error")
+      expect_identical(z$part, pyspark_url_differences$part[differs[i, ]][[1L]], label = label)
+      next
+    }
+    expect_false(inherits(z, "error"), label = paste(label, if (inherits(z, "error")) conditionMessage(z)))
+    if (inherits(z, "error")) next
+    na <- function(x) x %||% NA_character_
+    expect_identical(z$host, r$host, label = label)
+    expect_identical(z$port, as.integer(r$port), label = label)
+    # PySpark's channel is TLS when secure, except to localhost without
+    # use_ssl, where it uses local credentials.
+    tls <- r$secure == "TRUE" && !(r$host == "localhost" && r$use_ssl != "TRUE")
+    expect_identical(z$tls, tls, label = label)
+    expect_identical(na(z$token), r$token, label = label)
+    expect_identical(na(z$user_id), r$user_id, label = label)
+    expect_identical(na(z$session_id), r$session_id, label = label)
+    # zuspark also reserves the gRPC keys, as Spark 4.3.0 does (design §7.1).
+    headers <- corpus_metadata(r$metadata)
+    headers <- headers[!names(headers) %in% spark_url_reserved]
+    expect_identical(unname(z$headers), unname(headers), label = label)
+    expect_identical(names(z$headers) %||% character(), names(headers), label = label)
+  }
+  # Each difference is one PySpark makes, and the list holds no stale one.
+  expect_true(all(colSums(differs) > 0L), label = paste(pyspark_url_differences$pattern[colSums(differs) == 0L], collapse = ", "))
+})

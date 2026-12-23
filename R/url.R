@@ -55,12 +55,17 @@ parse_spark_url <- function(url) {
   }
 
   # Python's urlparse() takes parameters from after the first ';' of the
-  # path's last segment; with an empty path that is the whole tail.
-  semi <- regexpr(";", path, fixed = TRUE)
+  # path's last segment, so a '/' after the ';' leaves the path non-empty
+  # (#110): '/;token=a/b' is a path, not a token.
   params_text <- ""
-  if (semi > 0L) {
-    params_text <- substr(path, semi + 1L, nchar(path))
-    path <- substr(path, 1L, semi - 1L)
+  if (nzchar(path)) {
+    last_slash <- max(gregexpr("/", path, fixed = TRUE)[[1L]])
+    semi <- regexpr(";", substr(path, last_slash, nchar(path)), fixed = TRUE)
+    if (semi > 0L) {
+      at <- last_slash + semi - 1L
+      params_text <- substr(path, at + 1L, nchar(path))
+      path <- substr(path, 1L, at - 1L)
+    }
   }
   if (nzchar(path) && path != "/") {
     url_abort(
@@ -167,6 +172,12 @@ parse_authority <- function(authority, url) {
     }
     if (startsWith(port_text, ":")) {
       port <- substr(port_text, 2L, nchar(port_text))
+    } else if (nzchar(port_text)) {
+      # Python: "Invalid IPv6 URL" (#110).
+      url_abort(
+        "host",
+        sprintf("The IPv6 address in '%s' is followed by '%s', not a port. %s", redact_url(url), port_text, spark_url_hint)
+      )
     }
   } else {
     colon <- regexpr(":", authority, fixed = TRUE)

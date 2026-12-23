@@ -448,7 +448,15 @@ decision):* no message quotes a credential: the missing-host message
 quotes the string with `token` redacted, and the key-value message
 quotes only the parameter's key. A malformed port, which Python reports as a
 `ValueError`, is a fifth `zuspark_url_error` (part `port`). *2026-12-23 (#119):* so is port 0, which
-Python's parser takes and zugrpc refuses. *2026-11-06
+Python's parser takes and zugrpc refuses. *2026-12-23 (#110):* the
+parser is compared with PySpark's DefaultChannelBuilder 4.2.1 on a
+recorded corpus (`tools/pyspark-urls.py`), which found two drifts, now
+fixed as Python has them: parameters follow the first `;` after the
+path's last `/`, so `/;token=a/b` is a path, not a token; and text
+after an IPv6 address's `]` that is not a port is refused. The
+differences that remain are zuspark's refusals above, listed in the
+test with their reasons, and the gRPC keys, which PySpark 4.2.1 still
+sends as headers. *2026-11-06
 (#31):* a value with an invalid percent-escape, or `%00`, is a
 `zuspark_url_error` (part `parameter`) rather than the changed value
 `utils::URLdecode()` returns, and an empty `token=` is one too (part
