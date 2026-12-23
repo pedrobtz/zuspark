@@ -462,7 +462,17 @@ given there is never lost with it; a name in `...` with `;`, `=`, `/`,
 `split("=")` has it, so a value holding `=` must be written `%3D`
 (`...` does that); an empty piece, such as after a trailing `;`, is
 refused as PySpark refuses it, and an empty name is refused too, which
-PySpark keeps, because no header can have one.
+PySpark keeps, because no header can have one. *2026-12-23 (#103):* what zugrpc
+would refuse is refused first, as a `zuspark_url_error` naming the part:
+`grpc_max_message_size` is a whole number of bytes from 1 to 2^32 - 1,
+the keepalive times whole milliseconds from 1 to 2^31 - 1, checked even
+with `grpc_keepalive_enabled=false`, because a malformed part of the
+string is an error whatever else it says; the token is printable ASCII
+with no space at either end; the host a name of letters, digits, `.`,
+`_` and `-`, or an IPv6 address in brackets without a zone id (Python's
+parser takes any text there); and a header name letters, digits, `_`,
+`.` or `-`, given once in any case, neither a `-bin` name nor one gRPC or
+HTTP/2 reserves, with a printable ASCII value.
 
 ### 7.2 Sessions
 

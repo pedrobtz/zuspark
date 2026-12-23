@@ -141,7 +141,8 @@ parse_authority <- function(authority, url) {
   # from the host name, and so does zuspark.
   authority <- sub("^.*@", "", authority)
   port <- NULL
-  if (startsWith(authority, "[")) {
+  bracketed <- startsWith(authority, "[")
+  if (bracketed) {
     close_bracket <- regexpr("]", authority, fixed = TRUE)
     host <- if (close_bracket > 0L) {
       substr(authority, 2L, close_bracket - 1L)
@@ -171,6 +172,20 @@ parse_authority <- function(authority, url) {
       sprintf(
         "Hostname is missing in the URL: '%s'. %s",
         redact_url(url),
+        spark_url_hint
+      )
+    )
+  }
+  # The host names and IPv6 literals zugrpc takes; Python's parser takes
+  # anything, so a name such as 'h;a=1' or an IDN would reach zugrpc and
+  # raise its argument error (#103). An IPv6 zone id is not taken either.
+  pattern <- if (bracketed) "^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*$" else "^[A-Za-z0-9_.-]+$"
+  if (!grepl(pattern, host)) {
+    url_abort(
+      "host",
+      sprintf(
+        "The host '%s' must be a name of letters, digits, '.', '_' and '-', or an IPv6 address in brackets. %s",
+        host,
         spark_url_hint
       )
     )
@@ -211,6 +226,9 @@ spark_url_settings <- function(host, port, params) {
       "Parameter 'token' is empty: give a token, or leave the parameter out."
     )
   }
+  if (!is.null(token)) {
+    check_token(token)
+  }
   use_ssl <- identical(tolower(get("use_ssl") %||% ""), "true")
   # PySpark: a token makes the channel secure, but to localhost without
   # use_ssl it uses local credentials, which send the token in the clear.
@@ -221,13 +239,16 @@ spark_url_settings <- function(host, port, params) {
     check_session_id(session_id)
   }
 
-  max_message <- url_number(params, "grpc_max_message_size", 128 * 1024^2)
-  keepalive <- zugrpc::grpc_keepalive(
-    time = url_number(params, "grpc_keepalive_time_ms", 60000) / 1000,
-    timeout = url_number(params, "grpc_keepalive_timeout_ms", 20000) / 1000
-  )
-  if (identical(tolower(get("grpc_keepalive_enabled") %||% ""), "false")) {
-    keepalive <- NULL
+  # zugrpc's ranges, checked here so that a value outside them is a
+  # zuspark_url_error, not zugrpc's argument error (#103): max_message is
+  # 0 to 2^32 - 1 bytes, and grpc_keepalive() takes 0.001 to 2147483.647
+  # seconds. The keepalive times are checked even with keepalive off, as
+  # every other part of the string is.
+  max_message <- url_number(params, "grpc_max_message_size", 128 * 1024^2, 4294967295, "bytes")
+  time_ms <- url_number(params, "grpc_keepalive_time_ms", 60000, 2147483647, "milliseconds")
+  timeout_ms <- url_number(params, "grpc_keepalive_timeout_ms", 20000, 2147483647, "milliseconds")
+  keepalive <- if (!identical(tolower(get("grpc_keepalive_enabled") %||% ""), "false")) {
+    zugrpc::grpc_keepalive(time = time_ms / 1000, timeout = timeout_ms / 1000)
   }
 
   list(
@@ -246,22 +267,37 @@ spark_url_settings <- function(host, port, params) {
   )
 }
 
-url_number <- function(params, key, default) {
+# A whole number of `unit` from 1 to `max`.
+url_number <- function(params, key, default, max, unit) {
   if (!key %in% names(params)) {
     return(default)
   }
   value <- suppressWarnings(as.numeric(params[[key]]))
-  if (is.na(value) || !is.finite(value) || value <= 0) {
+  if (is.na(value) || value < 1 || value > max || value != round(value)) {
     url_abort(
       "parameter",
       sprintf(
-        "Parameter '%s' must be a positive number, not '%s'.",
+        "Parameter '%s' must be a whole number of %s from 1 to %s, not '%s'.",
         key,
+        unit,
+        sprintf("%.0f", max),
         params[[key]]
       )
     )
   }
   value
+}
+
+# A bearer token zugrpc can send: printable ASCII, and no space at either
+# end, which a server would trim from the header (#103).
+check_token <- function(token) {
+  if (!grepl("^[\\x21-\\x7E]([\\x20-\\x7E]*[\\x21-\\x7E])?\\z", token, perl = TRUE, useBytes = TRUE)) {
+    url_abort(
+      "token",
+      "The token must be printable ASCII, with no space or line break at either end."
+    )
+  }
+  invisible(token)
 }
 
 uuid_pattern <- "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"

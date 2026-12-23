@@ -104,8 +104,8 @@ One row per limit the package enforces. "Straddled by" is the test of
 | server at least Spark 3.5.0 | version | gap #118 |
 | port 0 to 65535 | port number | gap #119 |
 | `deadline` above 0, default 30 | seconds | gap #120 |
-| `grpc_max_message_size`, positive, passed on as zugrpc's `max_message` (0 to 4294967295) | bytes | gap #121, after bug #103 |
-| `grpc_keepalive_time_ms` and `grpc_keepalive_timeout_ms`, positive, passed to `zugrpc::grpc_keepalive()` (1 ms to 2147483.647 s) | milliseconds | gap #121, after bug #103 |
+| `grpc_max_message_size`, a whole number from 1 to 4294967295, passed on as zugrpc's `max_message` | bytes | test-url.R: grpc_max_message_size is a whole number of bytes from 1 to 2^32 - 1 (#103, #121) |
+| `grpc_keepalive_time_ms` and `grpc_keepalive_timeout_ms`, whole milliseconds from 1 to 2147483647, passed to `zugrpc::grpc_keepalive()` (1 ms to 2147483.647 s) | milliseconds | test-url.R: keepalive times are whole milliseconds from 1 to 2^31 - 1, even with keepalive off (#103, #121) |
 | `zuspark.write_warn_rows`, default 10000 | rows written as SQL literals | gap #122 |
 | zuarrow's `arrow_limits()` on each ArrowBatch | zuarrow's units (bytes, depth, count) | zuarrow's own suite straddles them; test-hostile.R checks that one over the limit becomes a `zuspark_protocol_error` |
 <!-- markdownlint-enable MD013 -->

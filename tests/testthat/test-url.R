@@ -182,3 +182,43 @@ test_that("an empty token is refused", {
   expect_s3_class(err, "zuspark_url_error")
   expect_identical(err$part, "token")
 })
+
+test_that("grpc_max_message_size is a whole number of bytes from 1 to 2^32 - 1 (#103, #121)", {
+  size <- function(v) parse_spark_url(paste0("sc://h/;grpc_max_message_size=", v))$max_message
+  for (v in c("1", "4294967294", "4294967295")) {
+    expect_identical(size(v), as.numeric(v))
+  }
+  for (v in c("0", "4294967296", "5000000000", "1.5", "-1", "1e400")) {
+    err <- condition_of(size(v))
+    expect_s3_class(err, "zuspark_url_error")
+    expect_identical(err$part, "parameter", label = v)
+  }
+  # The bound reaches zugrpc's channel unchanged.
+  got <- connect_channel("sc://fixture.invalid/;grpc_max_message_size=4294967295")
+  expect_identical(got$ch$max_message, 4294967295)
+  close_connection(got$con)
+})
+
+test_that("keepalive times are whole milliseconds from 1 to 2^31 - 1, even with keepalive off (#103, #121)", {
+  for (key in c("grpc_keepalive_time_ms", "grpc_keepalive_timeout_ms")) {
+    field <- if (key == "grpc_keepalive_time_ms") "time" else "timeout"
+    keepalive <- function(v, extra = "") {
+      parse_spark_url(sprintf("sc://h/;%s=%s%s", key, v, extra))$keepalive
+    }
+    expect_identical(keepalive("1")[[field]], 0.001)
+    expect_identical(keepalive("2147483647")[[field]], 2147483.647)
+    for (v in c("0.999", "0", "1.5", "2147483648", "1e300")) {
+      for (extra in c("", ";grpc_keepalive_enabled=false")) {
+        err <- condition_of(keepalive(v, extra))
+        expect_s3_class(err, "zuspark_url_error")
+        expect_identical(err$part, "parameter", label = paste(key, v, extra))
+      }
+    }
+    expect_null(keepalive("1", ";grpc_keepalive_enabled=false"))
+  }
+  # Both bounds reach zugrpc's connection pool, in milliseconds.
+  got <- connect_channel("sc://fixture.invalid/;grpc_keepalive_time_ms=1;grpc_keepalive_timeout_ms=2147483647")
+  expect_identical(got$ch$client$pool$keepalive_time_ms, 1L)
+  expect_identical(got$ch$client$pool$keepalive_timeout_ms, 2147483647L)
+  close_connection(got$con)
+})

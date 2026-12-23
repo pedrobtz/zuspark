@@ -497,18 +497,26 @@ connection_credentials <- function(u, metadata) {
   }
 }
 
-# A header gRPC can send: the name an HTTP token, the value printable
-# ASCII. zugrpc refuses the rest with its own error class; zuspark names
-# the header instead.
+# A header zugrpc can send: the name letters, digits, '_', '.' or '-',
+# not one gRPC or HTTP/2 reserves and not a -bin name, whose value would
+# have to be bytes; the value printable ASCII. zugrpc refuses the rest
+# with its own error class (#103); zuspark names the header instead.
+grpc_reserved_headers <- c(
+  "te", "content-type", "content-length", "accept-encoding", "connection",
+  "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "host"
+)
+
 check_header_text <- function(headers) {
-  bad_name <- !grepl("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$", names(headers))
-  bad_value <- !grepl("^[\\x20-\\x7E\t]*$", headers, perl = TRUE)
+  keys <- tolower(names(headers))
+  bad_name <- !grepl("^[0-9a-z_.-]+$", keys) |
+    startsWith(keys, "grpc-") | endsWith(keys, "-bin") | keys %in% grpc_reserved_headers
+  bad_value <- !grepl("^[\\x20-\\x7E]*\\z", headers, perl = TRUE, useBytes = TRUE)
   bad <- bad_name | bad_value
   if (any(bad)) {
     url_abort(
       "headers",
       sprintf(
-        "Header '%s' can't be sent: a name must be letters, digits or !#$%%&'*+.^_`|~-, and a value printable ASCII.",
+        "Header '%s' can't be sent: a name must be letters, digits, '_', '.' or '-', not one gRPC reserves or a -bin name, and a value printable ASCII.",
         names(headers)[bad][[1L]]
       )
     )

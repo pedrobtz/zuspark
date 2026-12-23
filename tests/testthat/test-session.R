@@ -312,6 +312,61 @@ test_that("`headers` arrives with the names and values given, or is refused (#13
   }
 })
 
+test_that("what zugrpc would refuse is a zuspark_url_error before zugrpc is called (#103)", {
+  # Each raised zugrpc_error_argument from grpc_channel(), grpc_keepalive()
+  # or grpc_bearer_token().
+  bad <- list(
+    list(url = "sc://localhost/;grpc_max_message_size=5000000000", part = "parameter"),
+    list(url = "sc://localhost/;grpc_keepalive_time_ms=1e300", part = "parameter"),
+    list(url = "sc://localhost/;grpc_keepalive_timeout_ms=0.5", part = "parameter"),
+    list(url = "sc://localhost/;grpc_keepalive_enabled=false;grpc_keepalive_time_ms=1e300", part = "parameter"),
+    list(url = "sc://localhost", args = list(headers = c(a = "1", a = "2")), part = "headers"),
+    list(url = "sc://localhost/;x-a=1", args = list(headers = c(`X-A` = "2")), part = "headers"),
+    list(url = "sc://localhost/;x-a=1;X-a=2", part = "headers"),
+    list(url = "sc://localhost", args = list(headers = c(`content-type` = "x")), part = "headers"),
+    list(url = "sc://localhost", args = list(headers = c(te = "trailers")), part = "headers"),
+    list(url = "sc://localhost", args = list(headers = c(`grpc-timeout` = "1S")), part = "headers"),
+    list(url = "sc://localhost", args = list(headers = c(Host = "h")), part = "headers"),
+    list(url = "sc://localhost/;grpc-encoding=gzip", part = "headers"),
+    list(url = "sc://localhost", args = list(headers = c(`x-key-bin` = "abc")), part = "headers"),
+    list(url = "sc://localhost", args = list(headers = c(`x!key` = "v")), part = "headers"),
+    list(url = "sc://localhost", args = list(headers = c(`x-key` = "a\tb")), part = "headers"),
+    list(url = "sc://localhost", args = list(headers = c(`x-key` = "a\n")), part = "headers"),
+    list(url = "sc://localhost", args = list(token = "tok\n"), part = "token"),
+    list(url = "sc://localhost", args = list(token = " tok"), part = "token"),
+    list(url = "sc://localhost", args = list(token = "tok "), part = "token"),
+    list(url = "sc://localhost", args = list(token = "t\u00f6k"), part = "token"),
+    list(url = "sc://localhost/;token=%C3%A9", part = "token"),
+    list(url = "sc://localhost/;token=a%09b", part = "token"),
+    list(url = "sc://h;a=1", part = "host"),
+    list(url = "sc://b\u00fccher.example", part = "host"),
+    list(url = "sc://[fe80::1%25eth0]", part = "host"),
+    list(url = "sc://h_!.example", part = "host")
+  )
+  for (b in bad) {
+    err <- condition_of(do.call(connect_channel, c(list(b$url), b$args)))
+    label <- paste(b$url, deparse(b$args))
+    expect_s3_class(err, "zuspark_url_error")
+    expect_false(inherits(err, "zugrpc_error"), label = label)
+    expect_identical(err$part, b$part, label = label)
+  }
+
+  # Databricks adds its compute header in lower case; the caller's own, in
+  # any case, is a repeat.
+  local_replay("connect")
+  err <- condition_of(spark_connect_databricks(
+    "dbc-1.cloud.databricks.com", "dapi-x",
+    headers = c(`X-Databricks-Session-Id` = "x")
+  ))
+  expect_s3_class(err, "zuspark_url_error")
+  expect_identical(err$part, "headers")
+
+  # An inner space is printable, and kept.
+  got <- connect_channel("sc://localhost", token = "a b")
+  expect_identical(sent_metadata(got$ch)[["authorization"]], "Bearer a b")
+  close_connection(got$con)
+})
+
 test_that("a header parameter in the string is checked like `headers`", {
   err <- tryCatch(spark_connect("sc://fixture.invalid/;x-bad=a%0Ab"), error = identity)
   expect_s3_class(err, "zuspark_url_error")
