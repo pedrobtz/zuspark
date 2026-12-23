@@ -119,9 +119,10 @@ test_that("a server without ReleaseSession (Spark 3.5) still disconnects", {
 
 test_that("a failed connect closes what it opened", {
   closed <- FALSE
+  real_close <- close_connection
   local_mocked_bindings(close_connection = function(con) {
     closed <<- TRUE
-    con$released <- TRUE
+    real_close(con)
   })
   local_replay("connect", responses = list(`2` = function(bytes) {
     stop(grpc_status_condition("UNAVAILABLE", "connection refused"))

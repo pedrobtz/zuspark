@@ -1,7 +1,7 @@
-# Who owns a connection (design §7.2): a forked child, and a copy
-# unserialised in the same session. Run on the fake server of
-# helper-fake-spark.R, which answers in any order, and asserted on what it
-# received.
+# Who owns a connection (design §7.2): a forked child, a copy unserialised
+# in the same session, the finaliser of a dropped connection, and a
+# connect cut short. Run on the fake server of helper-fake-spark.R, which
+# answers in any order, and asserted on what it received.
 
 test_that("a forked child never releases the parent's session (#138, #112)", {
   skip_if(
@@ -124,4 +124,91 @@ test_that("a copy's query is interrupted through the connection it was copied fr
   # A query of another connection is still refused.
   other <- fake_connect()
   expect_error(spark_interrupt(other, q2), class = "zuspark_error")
+})
+
+test_that("a dropped connection is released once, and its channel closed, when collected (#113)", {
+  fake <- local_fake_spark()
+  con <- fake_connect()
+  key <- con$channel_key
+  ch <- connection_channel(con)
+  session <- con$session_id
+  rm(con)
+  invisible(gc())
+  expect_identical(fake$methods, c("Config", "AnalyzePlan", "ReleaseSession"))
+  expect_identical(fake$requests[[3L]]$session_id, session)
+  expect_false(fake$requests[[3L]]$allow_reconnect %||% FALSE)
+  expect_true(ch$closed)
+  expect_false(exists(key, envir = channels, inherits = FALSE))
+})
+
+test_that("the finaliser raises nothing when the release fails, and still closes the channel (#113)", {
+  fake <- local_fake_spark(
+    hooks = list(
+      ReleaseSession = function(request, default) {
+        stop(grpc_status_condition("UNAVAILABLE", "connection refused"))
+      }
+    )
+  )
+  con <- fake_connect()
+  key <- con$channel_key
+  ch <- connection_channel(con)
+  # gc() runs it where no handler of the caller's would see a condition,
+  # so it is called here directly too.
+  expect_no_condition(finalize_connection(con))
+  expect_identical(fake$methods, c("Config", "AnalyzePlan", "ReleaseSession"))
+  expect_true(ch$closed)
+  expect_false(exists(key, envir = channels, inherits = FALSE))
+
+  con <- fake_connect()
+  key <- con$channel_key
+  ch <- connection_channel(con)
+  rm(con)
+  invisible(gc())
+  expect_identical(sum(fake$methods == "ReleaseSession"), 2L)
+  expect_true(ch$closed)
+  expect_false(exists(key, envir = channels, inherits = FALSE))
+})
+
+test_that("an interrupt while connecting closes the channel, and releases a session Config opened (#113)", {
+  for (at in c("Config", "AnalyzePlan")) {
+    before <- ls(channels)
+    hooks <- stats::setNames(
+      list(function(request, default) stop(r_interrupt())),
+      at
+    )
+    fake <- local_fake_spark(hooks = hooks)
+    got <- tryCatch(
+      spark_connect("sc://fake.invalid"),
+      interrupt = function(e) "interrupted"
+    )
+    expect_identical(got, "interrupted", label = at)
+    expect_identical(setdiff(ls(channels), before), character(), label = at)
+    # Config made the session only if it answered.
+    expected <- if (at == "Config") {
+      "Config"
+    } else {
+      c("Config", "AnalyzePlan", "ReleaseSession")
+    }
+    expect_identical(fake$methods, expected, label = at)
+  }
+
+  # An interrupt during that release ends the release only: the connect's
+  # own error is the one raised.
+  before <- ls(channels)
+  fake <- local_fake_spark(
+    hooks = list(
+      AnalyzePlan = function(request, default) {
+        stop(grpc_status_condition("UNAVAILABLE", "connection reset"))
+      },
+      ReleaseSession = function(request, default) stop(r_interrupt())
+    )
+  )
+  err <- tryCatch(
+    spark_connect("sc://fake.invalid"),
+    error = identity,
+    interrupt = identity
+  )
+  expect_s3_class(err, "zugrpc_error_unavailable")
+  expect_identical(fake$methods, c("Config", "AnalyzePlan", "ReleaseSession"))
+  expect_identical(setdiff(ls(channels), before), character())
 })

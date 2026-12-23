@@ -551,6 +551,14 @@ parent's, and a child's garbage collection released it under the
 parent (the issue's recommendation, as zugrpc's channel guards its own
 socket).
 
+*2026-12-23 (#113):* a connect ended early, by an error or by an R
+interrupt, closes and forgets its channel, and releases the session
+only when Config answered, since Config made it; an interrupt during
+that release ends the release only, and the condition that ended the
+connect is raised. Reason: an interrupt landing in R code between two
+calls left the channel, with its credentials, in the registry until a
+later `gc()`, and one during the release replaced the connect's error.
+
 *2026-12-23 (#155):* a server that no longer holds the session answers
 `INVALID_HANDLE.SESSION_CHANGED` (after a restart, for any id seen
 before it), `SESSION_CLOSED` or `SESSION_NOT_FOUND`. These are a

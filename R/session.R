@@ -107,6 +107,12 @@ spark_connect <- function(
   # (#163).
   con$channel_key <- new_uuid()
   class(con) <- "zuspark_connection"
+  # Whatever ends the connect early, an error or an R interrupt, the
+  # channel is closed and forgotten, and the session released if Config
+  # answered, since Config made it (#37, #113).
+  connected <- FALSE
+  opened <- FALSE
+  on.exit(if (!connected) abandon_connection(con, opened))
   channel <- zugrpc::grpc_channel(
     u$url,
     headers = if (length(metadata)) metadata,
@@ -115,26 +121,32 @@ spark_connect <- function(
     max_message = u$max_message
   )
   hold_connection(con, new_connection_state(con$channel_key, channel))
-
-  opened <- FALSE
-  tryCatch(
-    {
-      config_rpc(con, list(get_all = list()))
-      opened <- TRUE
-      con$spark_version <- version_rpc(con)
-    },
-    error = function(e) {
-      # Config made the session on the server: release it rather than
-      # leave it until the server's idle timeout (#37).
-      if (opened) {
-        try(release_session(con, deadline = 5), silent = TRUE)
-      }
-      close_connection(con)
-      stop(e)
-    }
-  )
+  config_rpc(con, list(get_all = list()))
+  opened <- TRUE
+  con$spark_version <- version_rpc(con)
   check_server_version(con)
+  connected <- TRUE
   con
+}
+
+# A connect that failed or was interrupted. The release has a short
+# deadline, and an error or an interrupt during it ends the release only:
+# the condition that ended the connect is the one the caller gets (#113).
+# The connection was never returned, so nothing else holds its state.
+abandon_connection <- function(con, opened) {
+  if (opened) {
+    tryCatch(
+      release_session(con, deadline = 5),
+      error = function(e) NULL,
+      interrupt = function(e) NULL
+    )
+  }
+  close_connection(con)
+  key <- con$channel_key
+  if (exists(key, envir = channels, inherits = FALSE)) {
+    rm(list = key, envir = channels)
+  }
+  invisible()
 }
 
 #' @rdname spark_connect
@@ -292,8 +304,7 @@ check_server_version <- function(con) {
   version <- con$spark_version
   number <- numeric_version(sub("[^0-9.].*$", "", version), strict = FALSE)
   if (is.na(number) || number < "3.5.0") {
-    try(release_session(con, deadline = 5), silent = TRUE)
-    close_connection(con)
+    # spark_connect() releases the session and closes the channel.
     zuspark_abort(
       "zuspark_version_error",
       sprintf(
