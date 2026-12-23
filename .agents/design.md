@@ -391,8 +391,8 @@ rows that still carries the schema (both checked on 4.2.1).
 setting as a named character vector; unnamed strings read those
 settings (`NA` for one without a value); `name = value` sets, a named
 `NULL` or `NA` unsets (*2026-12-23, #144:* only those; `NaN` and
-`list(NA)` are refused as values), and returns the previous values invisibly, so
-that passing them back restores the session, as with `options()`.
+`list(NA)` are refused as values), and returns the previous values
+invisibly, so that passing them back restores the session, as with `options()`.
 Mixing reads and sets in one call is an error. The server's `warnings`
 become R warnings. `spark_version()` is the string the server reported
 at connect, such as `"4.2.1"`, cached on the connection.
@@ -526,9 +526,9 @@ released connection.
 the credential and the session, and one `AnalyzePlan.SparkVersion`. A
 server older than 3.5.0 is refused with `zuspark_version_error` (D7): it
 lacks `Interrupt`, reattachable execution and `ReleaseExecute`, and its
-`SqlCommand` has no `input` field (§7.3). *Decided 2026-12-23 (#144,
-#118):* the version is its leading `major.minor.patch`, a missing patch
-read as 0: `3.5.0-SNAPSHOT`, `3.5.0.dev0` and `4.0.0.` are 3.5.0 and
+`SqlCommand` has no `input` field (§7.3). *Decided 2026-12-23 (#144
+and #118):* the version is its leading `major.minor.patch`, a missing
+patch read as 0: `3.5.0-SNAPSHOT`, `3.5.0.dev0` and `4.0.0.` are 3.5.0 and
 4.0.0, and `4.0` is 4.0.0; text with no leading `major.minor`, the empty
 string included, is an unknown version and refused. Reason:
 `numeric_version()` over the whole text read `3.5.0.dev0` as older than
