@@ -400,3 +400,62 @@ test_that("nothing after ResultComplete is read, and one release-all follows (#1
     close_connection(con)
   }
 })
+
+test_that("a release that fails in any way but the session's keeps the result (#134)", {
+  answers <- list(
+    unavailable = function(bytes) stop(grpc_status_condition("UNAVAILABLE", "gone")),
+    spark = function(bytes) {
+      stop(spark_status_condition(
+        error_class = "INVALID_HANDLE.OPERATION_NOT_FOUND",
+        sql_state = "HY000",
+        message = "[INVALID_HANDLE.OPERATION_NOT_FOUND] The handle is invalid.",
+        parameters = "{\"handle\":\"x\"}"
+      ))
+    },
+    undecodable = function(bytes) as.raw(c(0xff, 0xff, 0xff)),
+    session = function(bytes) {
+      x <- zuproto::proto_decode(bytes, "spark.connect.ReleaseExecuteResponse", spark_pool())
+      x$server_side_session_id <- "00000000-0000-4000-8000-000000000000"
+      zuproto::proto_encode(x, "spark.connect.ReleaseExecuteResponse", spark_pool())
+    }
+  )
+  # The inline release of 20 batches comes after the 16th response.
+  twenty <- batch_copies(20)
+  sixteenth <- zuproto::proto_decode(twenty[[16]], "spark.connect.ExecutePlanResponse", spark_pool())$response_id
+  for (name in names(answers)) {
+    answer <- answers[[name]]
+    kept <- name != "session"
+    outcome <- function(expr) {
+      x <- tryCatch(expr, error = identity)
+      if (kept) x else inherits(x, "zuspark_session_error")
+    }
+
+    # A command's release (call 4 of sql-command): the statement ran.
+    local_replay("sql-command", responses = list(`4` = answer))
+    con <- replay_connect("sql-command")
+    expect_identical(
+      outcome(spark_sql(con, "SHOW DATABASES")),
+      if (kept) data.frame(namespace = "default") else TRUE,
+      label = paste(name, "command")
+    )
+    close_connection(con)
+
+    # A query's release after ResultComplete (call 6 of sql-query).
+    local_replay("sql-query", responses = list(`6` = answer))
+    con <- replay_connect("sql-query")
+    q <- spark_sql(con, query_sql())
+    df <- outcome(spark_collect(q))
+    expect_identical(if (kept) nrow(df) else df, if (kept) 5L else TRUE, label = paste(name, "final"))
+    close_connection(con)
+
+    # The inline release, then the release-all at the end.
+    local_replay("sql-query")
+    con <- replay_connect("sql-query")
+    q <- spark_sql(con, query_sql())
+    srv <- script_execution(con, list(twenty), releases = list(answer))
+    df <- outcome(spark_collect(q))
+    expect_identical(if (kept) nrow(df) else df, if (kept) 20L else TRUE, label = paste(name, "inline"))
+    expect_identical(sent_releases(srv), c(paste("until", sixteenth), "all"), label = paste(name, "inline"))
+    close_connection(con)
+  }
+})

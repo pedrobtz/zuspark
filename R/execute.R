@@ -281,12 +281,24 @@ pushed_back <- function(first, stream) {
   )
 }
 
-# A release whose call fails is dropped: the rows it covers are already
-# read. A session error still propagates: the server lost the session.
+# A release that fails is dropped, however it fails (a status, Spark's
+# error, an answer that does not decode): the rows it covers are already
+# read, and the statement ran (#134). A session error still propagates,
+# since the server lost the session, and so does an interrupt, which is
+# the user's and not the release's.
 release_best_effort <- function(con, op, ...) {
-  tryCatch(release_execute(con, op, ...), zuspark_rpc_error = function(e) {
-    invisible()
-  })
+  failure <- tryCatch(
+    {
+      release_execute(con, op, ...)
+      NULL
+    },
+    zuspark_error = function(e) e
+  )
+  # Raised here, outside tryCatch(), whose own handler would catch it.
+  if (inherits(failure, c("zuspark_session_error", "zuspark_interrupt_error"))) {
+    stop(failure)
+  }
+  invisible()
 }
 
 release_execute <- function(con, op, all = FALSE, until = NULL) {

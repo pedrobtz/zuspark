@@ -591,6 +591,13 @@ retried in v0.1.0 (D8). *2026-11-06 (#27):* the release after
 `ResultComplete` is best-effort, as the release on abandonment already
 was: a statement whose result is complete has run, and a failed release
 reported as its error would invite running it twice.
+*2026-12-23 (#134):* best effort means any `zuspark_error` the release
+raises, Spark's own error and an answer that does not decode included,
+since real Spark answers some releases with ErrorInfo
+(`OPERATION_STATUS_MISMATCH`); the inline releases follow the same rule.
+Two still propagate: a `zuspark_session_error`, because the server lost
+the session, and a `zuspark_interrupt_error`, because an interrupt is the
+user's, not the release's.
 
 *Decided 2026-11-05 (Stage 2):* `k` is 16. A cut stream reattaches;
 three reattaches in a row that bring no new response are a
