@@ -178,6 +178,8 @@ test_that("a response of an unknown type is skipped and counted", {
     extra <- zuproto::proto_decode(messages[[i]], "spark.connect.ExecutePlanResponse", spark_pool())
     extra$result_complete <- NULL
     extra$checkpoint_command_result <- list()
+    # Its own id: a response id is consumed once (#152).
+    extra$response_id <- "unknown-type"
     append(messages, list(encode_response(extra, "ExecutePlan")), after = i - 1L)
   }))
   con <- replay_connect("sql-query")
@@ -567,6 +569,47 @@ test_that("a stream that ends cleanly with nothing new is reattached, however of
     expect_identical(df$id, as.numeric(0:4), label = name)
     expect_identical(q$reattaches, 6L, label = name)
     expect_identical(srv$methods, c("ExecutePlan", rep("ReattachExecute", 6L), "ReleaseExecute"), label = name)
+    close_connection(con)
+  }
+})
+
+test_that("a response sent again after a reattach is skipped, with start_offset or without (#152)", {
+  cut <- list(grpc_transport_condition())
+  for (offsets in c(TRUE, FALSE)) {
+    recorded <- if (offsets) query_messages() else without_offsets(query_messages())
+    first <- which_response(recorded, "arrow_batch")
+    first_id <- query_responses()[[first]]$response_id
+    rest <- recorded[-seq_len(first)]
+    repeats <- list(
+      # The last response consumed, then the rest.
+      last = recorded[first:length(recorded)],
+      # Every response consumed, again, then the rest.
+      all = recorded
+    )
+    for (name in names(repeats)) {
+      label <- sprintf("%s again, %s start_offset", name, if (offsets) "with" else "without")
+      local_replay("sql-query")
+      con <- replay_connect("sql-query")
+      q <- spark_sql(con, query_sql())
+      srv <- script_execution(con, list(c(recorded[seq_len(first)], cut), repeats[[name]]))
+      df <- tryCatch(spark_collect(q), error = identity)
+      expect_identical(df$id, as.numeric(0:4), label = label)
+      expect_identical(q$rows, 5, label = label)
+      expect_identical(srv$requests[[2]]$last_response_id, first_id, label = label)
+      close_connection(con)
+    }
+
+    # A reattach that brings only what was consumed is no progress.
+    label <- sprintf("only repeats, %s start_offset", if (offsets) "with" else "without")
+    local_replay("sql-query")
+    con <- replay_connect("sql-query")
+    q <- spark_sql(con, query_sql())
+    again <- c(recorded[first], cut)
+    srv <- script_execution(con, list(c(recorded[seq_len(first)], cut), again, again, again, rest))
+    expect_error(spark_collect(q), "no progress", class = "zuspark_protocol_error")
+    reattaches <- srv$requests[srv$methods == "ReattachExecute"]
+    expect_identical(length(reattaches), 3L, label = label)
+    for (r in reattaches) expect_identical(r$last_response_id, first_id, label = label)
     close_connection(con)
   }
 })

@@ -33,6 +33,26 @@ batch_copies <- function(n, offsets = TRUE) {
   c(recorded[seq_len(first - 1L)], copies, recorded[!is_batch & seq_along(recorded) > first])
 }
 
+# The messages with every batch edited by `f`, a function of the decoded
+# ArrowBatch.
+edit_batches <- function(messages, f) {
+  for (i in seq_along(messages)) {
+    messages <- edit_response(messages, i, function(x) {
+      if (!is.null(x$arrow_batch)) x$arrow_batch <- f(x$arrow_batch)
+      x
+    })
+  }
+  messages
+}
+
+# As Spark 3.5 sends batches: without start_offset.
+without_offsets <- function(messages) {
+  edit_batches(messages, function(b) {
+    b$start_offset <- NULL
+    b
+  })
+}
+
 # A result of exactly `k` responses before ResultComplete, each a copy of
 # the query's first batch with its own response id and running offset.
 # Returns the encoded messages, ResultComplete last, and the ids.

@@ -44,6 +44,9 @@ execute_plan <- function(
   on_operation(op)
   run <- new.env(parent = emptyenv())
   run$last_response_id <- NULL
+  # The ids of the responses consumed, so that one sent again after a
+  # reattach is not consumed twice (#152).
+  run$consumed <- new.env(hash = TRUE, parent = emptyenv())
   run$unreleased <- 0L
   run$responses <- 0L
   run$reattaches <- 0L
@@ -179,11 +182,19 @@ read_execute_stream <- function(con, op, stream, run, on_response) {
         operation_id = op
       )
     }
-    run$responses <- run$responses + 1L
-    # An empty id, like a missing one, names nothing to resume from.
-    if (nzchar(response$response_id %||% "")) {
-      run$last_response_id <- response$response_id
+    # A response already consumed, sent again after a reattach, is
+    # skipped: it is not new, and its rows are already delivered. Spark
+    # 3.5 sends no start_offset that would catch it (#152). An empty id,
+    # like a missing one, names nothing to skip or resume from.
+    id <- response$response_id %||% ""
+    if (nzchar(id)) {
+      if (exists(id, envir = run$consumed, inherits = FALSE)) {
+        next
+      }
+      assign(id, TRUE, envir = run$consumed)
+      run$last_response_id <- id
     }
+    run$responses <- run$responses + 1L
 
     members <- setdiff(names(response), response_header_fields)
     if (!is.null(response$schema)) {

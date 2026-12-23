@@ -631,6 +631,13 @@ re-sent ExecutePlan after `OPERATION_NOT_FOUND` counts as the reattach it
 replaces. A statement that never ends is stopped by an R interrupt,
 which reaches the server as `InterruptRequest` (§7.9).
 
+*Decided 2026-12-23 (#152):* a response whose `response_id` was already
+consumed is skipped, not refused: it is not new (so it is no progress
+either), and its rows are already delivered. Spark 3.5 sends no
+`start_offset` that would catch it, and on Spark 4 the offset check
+refused the whole result for a repeat it could simply drop. PySpark
+4.2.1 does neither; it sends `last_response_id` and trusts the server.
+
 *Found by zugrpc's tests against Spark 4.2.1, 2026-11-05:* Spark sends
 `ResultComplete` only when the request sets reattachable execution in
 `request_options`, which D8 always does; a stream without it simply
