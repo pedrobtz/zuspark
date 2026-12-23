@@ -285,7 +285,17 @@ check_session_id <- function(session_id) {
 # be a credential such as `authorization` or an API key (#36). The other
 # reserved parameters configure the channel and stay readable.
 redact_url <- function(url) {
-  url <- sub("^(sc://)[^/;@]*@", "\\1", url)
+  # The parser's rule (#132): the authority runs to the first '/', '?' or
+  # '#', and its user information to the last '@' in it.
+  if (startsWith(url, "sc://")) {
+    rest <- substr(url, 6L, nchar(url))
+    end <- regexpr("[/?#]", rest)
+    authority <- if (end > 0L) substr(rest, 1L, end - 1L) else rest
+    at <- regexpr("@[^@]*$", authority)
+    if (at > 0L) {
+      url <- paste0("sc://", substr(rest, at + 1L, nchar(rest)))
+    }
+  }
   parts <- strsplit(url, ";", fixed = TRUE)[[1L]]
   if (length(parts) < 2L) {
     return(url)

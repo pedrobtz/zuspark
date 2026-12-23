@@ -144,6 +144,23 @@ test_that("parse errors never print the token", {
   expect_match(conditionMessage(err), "'sc://:15002/;token=<redacted>'", fixed = TRUE)
 })
 
+test_that("redaction drops user information up to the last '@', as the parser does (#132)", {
+  urls <- c(
+    "sc://u:pw;sec@h.example/", "sc://u:pw@sec@host/", "sc://u:pw:sec@host:15002/;token=t",
+    "sc://u:pw%40sec@host/", "sc://u:pw=sec@host/;x-a=1", "sc://u:pw;sec=1@host",
+    "sc://u:pw@sec@host?x=1#y", "sc://@host/", "sc://u@[::1]:15003/"
+  )
+  for (url in urls) {
+    printed <- redact_url(url)
+    expect_false(grepl("pw|sec", printed), label = printed)
+    expect_identical(parse_spark_url(printed)$host, parse_spark_url(url)$host, label = url)
+    expect_identical(parse_spark_url(printed)$port, parse_spark_url(url)$port, label = url)
+  }
+  # An '@' after the authority is not user information.
+  expect_identical(redact_url("sc://host/;x-a=b@c"), "sc://host/;x-a=<redacted>")
+  expect_identical(redact_url("sc://host/;user_id=me@corp"), "sc://host/;user_id=me@corp")
+})
+
 test_that("a numeric parameter must be a number", {
   expect_error(
     parse_spark_url("sc://h/;grpc_max_message_size=big"),
