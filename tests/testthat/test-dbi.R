@@ -226,3 +226,35 @@ test_that("DBI sends `$` in strings as \\u0024 and refuses `${` in identifiers (
   expect_error(DBI::dbAppendTable(con, "t", data.frame(`${x}` = "a", check.names = FALSE)), class = "zuspark_error")
   expect_identical(sum(calls$methods == "ExecutePlan"), 2L)
 })
+
+test_that("dbplyr's string literals and identifiers are zuspark's quoting (#125)", {
+  skip_if_not_installed("DBI")
+  skip_if_not_installed("dbplyr")
+  skip_if_not_installed("dplyr")
+  calls <- local_replay("sql-command")
+  con <- DBI::dbConnect(spark_driver(), con = replay_connect("sql-command"))
+  x <- c("back\\slash", "C:\\new\\table", "it's", "${x}", "$${spark.app.name}")
+  quoted <- as.character(DBI::dbQuoteString(con, x))
+
+  expect_identical(as.character(dbplyr::escape(x, con = con, parens = FALSE, collapse = NULL)), quoted)
+  expect_identical(as.character(dbplyr::sql_escape_string(con, x)), quoted)
+  expect_identical(
+    as.character(dbplyr::sql_escape_ident(con, c("a b", "odd `name`"))),
+    as.character(DBI::dbQuoteIdentifier(con, c("a b", "odd `name`")))
+  )
+  expect_error(dbplyr::sql_escape_ident(con, "${x}"), class = "zuspark_error")
+
+  lazy <- dbplyr::tbl_lazy(data.frame(s = "a"), con = con, name = "t")
+  sql <- as.character(dbplyr::sql_render(dplyr::filter(lazy, s == !!x[[1]] | s %in% !!x)))
+  expect_match(sql, paste0("`s` = ", quoted[[1]]), fixed = TRUE)
+  expect_match(sql, paste0("`s` IN (", paste(quoted, collapse = ", "), ")"), fixed = TRUE)
+
+  # What copy_to() sends: the CREATE VIEW, as the server received it.
+  dplyr::copy_to(con, data.frame(s = x), "zuspark_copy", overwrite = TRUE)
+  sent <- calls$requests[[3]]$plan$command$sql_command$input$sql$query
+  expect_match(sent, "^CREATE OR REPLACE TEMPORARY VIEW `zuspark_copy` AS")
+  for (q in quoted) {
+    expect_match(sent, paste0("(", q, ")"), fixed = TRUE)
+  }
+  expect_false(grepl("${", sent, fixed = TRUE))
+})

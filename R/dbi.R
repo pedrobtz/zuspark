@@ -509,6 +509,23 @@ register_dbplyr <- function() {
       registerS3method(generic, "ZusparkConnection", table[[method]], envir = ns)
     }
   }
+  # dbplyr's Spark SQL dialect quotes strings and identifiers itself,
+  # leaving `$` alone (and, before dbplyr 2.6.1, backslashes): its
+  # literals go through zuspark's quoting instead (#125). Before dbplyr
+  # 2.6.0 there is no dialect, and its DBIConnection methods call
+  # dbQuoteString() and dbQuoteIdentifier() already.
+  spark_dialect <- table[["sql_dialect.Spark SQL"]]
+  if (!is.null(spark_dialect)) {
+    registerS3method("sql_dialect", "ZusparkConnection", function(con) {
+      dialect <- spark_dialect(con)
+      dialect$quote_identifier <- function(x) dbplyr_quote(x, spark_quote_identifier)
+      class(dialect) <- c("sql_dialect_zuspark", class(dialect))
+      dialect
+    }, envir = ns)
+    registerS3method("sql_escape_string", "sql_dialect_zuspark", function(con, x) {
+      dbplyr_quote(x, spark_quote_string)
+    }, envir = ns)
+  }
   if (is.null(table[["dbplyr_edition.Spark SQL"]])) {
     registerS3method("dbplyr_edition", "ZusparkConnection", function(con) 2L, envir = ns)
   }
@@ -530,4 +547,14 @@ register_dbplyr <- function() {
   }, envir = ns)
   dbi_state$dbplyr <- TRUE
   invisible()
+}
+
+# As dbplyr's own sql_quote(): SQL passes through, names are kept.
+dbplyr_quote <- function(x, quote) {
+  if (inherits(x, "SQL")) {
+    return(dbplyr::sql(unclass(x)))
+  }
+  out <- quote(as.character(x))
+  names(out) <- names(x)
+  dbplyr::sql(out)
 }

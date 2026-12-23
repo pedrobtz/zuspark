@@ -138,3 +138,25 @@ test_that("live: `$` survives Spark's variable substitution, and `${` identifier
   }
   expect_error(DBI::dbQuoteIdentifier(con, "${spark.app.name}"), class = "zuspark_error")
 })
+
+test_that("live: dbplyr's literals are zuspark's, through copy_to(), filter() and %in% (#125)", {
+  testthat::skip_if_not_installed("dbplyr")
+  testthat::skip_if_not_installed("dplyr")
+  con <- local_live_dbi()
+  s <- live_awkward_strings
+  df <- data.frame(i = seq_along(s), s = s, stringsAsFactors = FALSE)
+  copied <- dplyr::copy_to(con, df, "zuspark_live_dbplyr_copy", overwrite = TRUE)
+  back <- dplyr::collect(dplyr::arrange(copied, i))
+  expect_identical(back$s, s)
+
+  DBI::dbWriteTable(con, "zuspark_live_dbplyr_dbi", df, temporary = TRUE, overwrite = TRUE)
+  written <- dplyr::tbl(con, "zuspark_live_dbplyr_dbi")
+  for (k in seq_along(s)) {
+    x <- s[[k]]
+    got <- dplyr::collect(dplyr::filter(written, s == !!x))
+    expect_identical(got$i, k)
+    expect_identical(got$s, x)
+  }
+  got <- dplyr::collect(dplyr::arrange(dplyr::filter(written, s %in% !!s), i))
+  expect_identical(got$s, s)
+})

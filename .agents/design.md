@@ -942,6 +942,11 @@ any of them.
   substitutes `${…}` in the statement's text before parsing it
   (`spark.sql.variable.substitute`, on by default) and identifiers take no
   escapes.
+  *Decided 2026-12-23 (#125):* the one exception to "no SQL translation
+  of its own": dbplyr's Spark SQL dialect is wrapped so that its string
+  literals and identifiers are `dbQuoteString()`'s and
+  `dbQuoteIdentifier()`'s, because a literal written by one route and read
+  by the other must mean the same value.
 - **D6 (C).** Results are `zuarrow` handles first and data frames
   second; `spark_collect()` is `arrow_to_r()` over `spark_fetch()`.
 - **D7 (C).** Server floor 3.5.0. Spark 3.4 lacks `Interrupt` and
