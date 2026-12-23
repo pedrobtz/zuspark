@@ -26,3 +26,12 @@ condition_of <- function(expr) {
     NULL
   }, error = identity)
 }
+
+# Doubles from their IEEE 754 bits as hexadecimal, most significant byte
+# first: exact, where reading decimal text back is not.
+double_from_hex <- function(hex) {
+  bytes <- lapply(hex, function(h) {
+    rev(as.raw(strtoi(substring(h, seq(1, 15, 2), seq(2, 16, 2)), 16L)))
+  })
+  readBin(unlist(bytes), "double", n = length(hex), size = 8L, endian = "little")
+}

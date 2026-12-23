@@ -11,7 +11,8 @@ is_string <- function(x, empty_ok = FALSE) {
 }
 
 # A single string, number or logical as the text Spark reads: logicals as
-# "true"/"false", numbers in full (100000, not as.character()'s "1e+05").
+# "true"/"false", numbers in full (100000, not as.character()'s "1e+05")
+# and exactly, whatever OutDec or digits say (#104).
 # NULL for anything else, NA and non-finite numbers included.
 scalar_text <- function(v) {
   if (inherits(v, "integer64") && length(v) == 1L) {
@@ -28,12 +29,64 @@ scalar_text <- function(v) {
     if (!is.finite(v)) {
       return(NULL)
     }
-    return(format(v, scientific = FALSE, digits = 15, trim = TRUE))
+    return(number_text(v))
   }
   if (is.character(v)) {
     return(as.character(unclass(v)))
   }
   NULL
+}
+
+# Doubles as the shortest plain digits that read back as each: 15, 16 or
+# 17 significant digits, never an exponent, and "." whatever OutDec says,
+# since sprintf() does not consult it (#104). Whether fewer digits read
+# back is decided without reading them back, because as.numeric() rounds
+# correctly only where long double is wider than double ("1000000000000000.5"
+# reads back 0.125 away on arm64 macOS). sprintf() rounds correctly
+# everywhere, so the distance from the value to its rounding to `d` digits
+# is read from 20 more of its digits, and the rounding is kept when that is
+# under half the gap to the neighbouring double on that side, with a
+# margin far wider than the error of the comparison. Non-finite values are
+# NA.
+number_text <- function(x) {
+  vapply(as.double(x), function(v) {
+    if (!is.finite(v)) {
+      return(NA_character_)
+    }
+    if (v == 0) {
+      return(sprintf("%.0f", v))
+    }
+    a <- abs(v)
+    e <- floor(log2(a))
+    if (2^e > a) e <- e - 1
+    if (2^(e + 1) <= a) e <- e + 1
+    e <- max(e, -1022)
+    # log10 of the gaps to the doubles above and below; below a power of
+    # two they are twice as dense.
+    gap_up <- (e - 52) * log10(2)
+    gap_down <- if (a == 2^e && e > -1022) gap_up - log10(2) else gap_up
+    digits <- 17L
+    for (d in 15:16) {
+      long <- sprintf("%.*e", d + 19L, a)
+      k <- as.integer(sub("^.*e", "", long))
+      mantissa <- gsub("\\.|e.*$", "", long)
+      # How far `a` lies past its truncation to d digits, in units of the
+      # d-th digit.
+      f <- as.numeric(paste0("0.", substr(mantissa, d + 1L, d + 20L)))
+      gap <- if (abs(f - 0.5) < 1e-6) min(gap_up, gap_down) else if (f > 0.5) gap_up else gap_down
+      half_gap <- 10^(gap - (k - d + 1)) / 2
+      if (min(f, 1 - f) < half_gap * (1 - 1e-9)) {
+        digits <- d
+        break
+      }
+    }
+    exponent <- as.integer(sub("^.*e", "", sprintf("%.*e", digits - 1L, a)))
+    text <- sprintf("%.*f", max(0L, digits - 1L - exponent), v)
+    if (grepl(".", text, fixed = TRUE)) {
+      text <- sub("\\.?0+$", "", text)
+    }
+    text
+  }, character(1), USE.NAMES = FALSE)
 }
 
 # bit64's integer64 as decimal text, read from the bits themselves:

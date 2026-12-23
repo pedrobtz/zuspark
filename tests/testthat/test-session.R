@@ -393,6 +393,45 @@ test_that("numbers reach the server in full, not in scientific notation", {
   )
 })
 
+test_that("numbers are sent as the shortest text that reads back, whatever the session's options (#104)", {
+  numbers <- c(
+    "100000" = 1e5, "1000000000000000" = 1e15, "0.25" = 0.25, "200000000" = 2e8,
+    "0.30000000000000004" = 0.1 + 0.2, "0.3333333333333333" = 1 / 3,
+    "1000000000000000.5" = 1e15 + 0.5, "-0.5" = -0.5, "0.0000001" = 1e-7,
+    "123456789.123" = 123456789.123, "9007199254740994" = 2^53 + 2,
+    "-0.000000000000000000001" = -1e-21
+  )
+  check <- function() {
+    for (i in seq_along(numbers)) {
+      text <- names(numbers)[[i]]
+      expect_identical(config_value(numbers[[i]]), text)
+      expect_identical(
+        append_url_params("sc://h", list(x = numbers[[i]])),
+        paste0("sc://h/;x=", text)
+      )
+    }
+    expect_identical(config_value(7L), "7")
+    expect_identical(config_value(TRUE), "true")
+    # Python's repr(), the exact shortest text, for 1029 doubles of every
+    # magnitude (tools/python-numbers.py). as.numeric() is no oracle: it
+    # reads "1000000000000000.5" back 0.125 away where long double is
+    # double.
+    shortest <- utils::read.csv(test_path("fixtures", "numbers", "shortest.csv"), colClasses = "character")
+    expect_identical(number_text(double_from_hex(shortest$bits)), shortest$text)
+
+    # What the server receives.
+    calls <- local_replay("session")
+    con <- replay_connect("session")
+    spark_config(con, zuspark.test.fraction = 0.25)
+    expect_identical(calls$requests[[4]]$operation$set$pairs[[1]]$value, "0.25")
+    close_connection(con)
+  }
+  check()
+  withr::local_options(OutDec = ",", scipen = -5, digits = 3)
+  withr::local_locale(c(LC_COLLATE = "C", LC_CTYPE = "C", LC_TIME = "C"))
+  check()
+})
+
 test_that("NA and non-finite values are refused as settings and parameters", {
   for (v in list(NA, NA_real_, NA_character_, Inf, NaN, c(1, 2), list(1))) {
     expect_error(config_value(v), class = "zuspark_error")

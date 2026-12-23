@@ -199,25 +199,10 @@ is_decimal_type <- function(type) {
   grepl("^\\s*(DECIMAL|DEC|NUMERIC)\\b", type, ignore.case = TRUE, perl = TRUE)
 }
 
-# Doubles as the shortest plain digits that read back as each, with 15 to
-# 17 significant digits, and no exponent, which would make Spark read a
-# DOUBLE. sprintf() keeps "." whatever OutDec says.
-decimal_text <- function(x) {
-  vapply(x, function(v) {
-    if (!is.finite(v)) {
-      return(NA_character_)
-    }
-    for (digits in 15:17) {
-      exponent <- as.integer(sub("^.*e", "", sprintf("%.*e", digits - 1L, v)))
-      text <- sprintf("%.*f", max(0L, digits - 1L - exponent), v)
-      if (digits == 17L || as.numeric(text) == v) break
-    }
-    if (grepl(".", text, fixed = TRUE)) {
-      text <- sub("\\.?0+$", "", text)
-    }
-    text
-  }, character(1))
-}
+# Doubles as the shortest plain digits that read back as each, with no
+# exponent, which would make Spark read a DOUBLE: number_text(), whose
+# test of "reads back" does not rest on as.numeric() (#104).
+decimal_text <- function(x) number_text(x)
 
 # A data frame as a SELECT: its rows as VALUES, or no rows with its types.
 # `types` overrides the Spark type of named columns.
