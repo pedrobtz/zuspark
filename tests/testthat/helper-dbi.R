@@ -54,9 +54,9 @@ literal_matrix <- function() {
     ),
     list(factor(c("b", "a", NA)), c("'b'", "'a'", "NULL"), "STRING"),
     list(
-      c(minus_zero(), 0.1, 1234567.891, 100000, 1e-300, NA, NaN, Inf, -Inf),
+      c(minus_zero(), 0.1, 1234567.891, 100000, double_from_hex("01a56e1fc2f8f359"), NA, NaN, Inf, -Inf),
       c(
-        "-0D", "0.10000000000000001D", "1234567.8910000001D", "100000D", "9.9999999999999936e-301D",
+        "-0D", "0.10000000000000001D", "1234567.8910000001D", "100000D", "1e-300D",
         "NULL", "'NaN'", "'Infinity'", "'-Infinity'"
       ),
       "DOUBLE"

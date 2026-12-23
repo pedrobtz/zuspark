@@ -631,13 +631,23 @@ test_that("non-ASCII ids reach the server as UTF-8 outside a UTF-8 locale, or ar
 
   # Bytes R can't read in this locale, or a percent-escape that is not
   # UTF-8, are zuspark errors, not zuproto's.
+  # (Windows' R keeps UTF-8 as its native encoding whatever LC_CTYPE says,
+  # so there the bytes are readable, and arrive as UTF-8.)
   native <- rawToChar(want)
-  for (args in list(
+  native_args <- list(
     list("sc://fixture.invalid", user_id = native),
     list("sc://fixture.invalid", user_agent = native),
-    list(paste0("sc://fixture.invalid/;user_id=", native)),
-    list("sc://fixture.invalid/;user_id=zo%EB")
-  )) {
+    list(paste0("sc://fixture.invalid/;user_id=", native))
+  )
+  if (l10n_info()[["UTF-8"]]) {
+    for (args in native_args) {
+      req <- do.call(sent, args)
+      got <- if (!is.null(args$user_agent)) sub(" .*$", "", req$client_type) else req$user_context$user_id
+      expect_identical(charToRaw(got), want)
+    }
+    native_args <- list()
+  }
+  for (args in c(native_args, list(list("sc://fixture.invalid/;user_id=zo%EB")))) {
     err <- condition_of(do.call(sent, args))
     expect_s3_class(err, "zuspark_error")
     expect_false(inherits(err, "zuproto_error"))

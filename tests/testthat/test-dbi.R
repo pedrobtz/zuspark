@@ -398,10 +398,12 @@ test_that("a matrix column is refused, not written as extra rows (#151)", {
 test_that("doubles are DOUBLE literals, -0 included, and read back as the same double (#143)", {
   expect_identical(spark_literals(-0), "CAST(-0D AS DOUBLE)")
   expect_identical(
-    spark_literals(c(0.1, 100000, 1e300, 1234567.891, 5e-324)),
+    # 1e300 from its bits: R's own parser reads the text "1e300" as a
+    # neighbouring double on some platforms (macOS arm64).
+    spark_literals(c(0.1, 100000, double_from_hex("7e37e43c8800759c"), 1234567.891, 5e-324)),
     c(
       "CAST(0.10000000000000001D AS DOUBLE)", "CAST(100000D AS DOUBLE)",
-      "CAST(1.0000000000000006e+300D AS DOUBLE)", "CAST(1234567.8910000001D AS DOUBLE)",
+      "CAST(1.0000000000000001e+300D AS DOUBLE)", "CAST(1234567.8910000001D AS DOUBLE)",
       "CAST(4.9406564584124654e-324D AS DOUBLE)"
     )
   )
@@ -474,9 +476,16 @@ test_that("latin1 text is quoted as UTF-8 outside a UTF-8 locale (#133)", {
     }
   }
   # Bytes this locale can't read are refused rather than quoted as <c3>.
+  # (Windows' R keeps UTF-8 as its native encoding whatever LC_CTYPE says,
+  # so there the bytes are readable, and are quoted as UTF-8.)
   native <- rawToChar(as.raw(c(0x63, 0xc3, 0xa9)))
-  expect_error(spark_quote_string(native), class = "zuspark_error")
-  expect_error(spark_quote_identifier(native), class = "zuspark_error")
+  if (l10n_info()[["UTF-8"]]) {
+    expect_identical(charToRaw(spark_quote_string(native)), as.raw(c(0x27, 0x63, 0xc3, 0xa9, 0x27)))
+    expect_identical(charToRaw(spark_quote_identifier(native)), as.raw(c(0x60, 0x63, 0xc3, 0xa9, 0x60)))
+  } else {
+    expect_error(spark_quote_string(native), class = "zuspark_error")
+    expect_error(spark_quote_identifier(native), class = "zuspark_error")
+  }
 })
 
 test_that("a DBI result's rows are not kept on the connection, so saved queries and errors don't carry them (#140)", {
