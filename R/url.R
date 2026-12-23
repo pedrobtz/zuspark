@@ -208,11 +208,13 @@ parse_authority <- function(authority, url) {
 
   if (is.null(port) || !nzchar(port)) {
     port <- 15002L
-  } else if (!grepl("^[0-9]+$", port) || as.numeric(port) > 65535) {
+  } else if (!grepl("^[0-9]+$", port) || as.numeric(port) > 65535 || as.numeric(port) < 1) {
+    # Python takes port 0, which zugrpc refuses: nothing listens there
+    # (#119).
     url_abort(
       "port",
       sprintf(
-        "The port '%s' is not a number from 0 to 65535. %s",
+        "The port '%s' is not a number from 1 to 65535. %s",
         port,
         spark_url_hint
       )

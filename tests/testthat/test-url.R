@@ -222,3 +222,28 @@ test_that("keepalive times are whole milliseconds from 1 to 2^31 - 1, even with 
   expect_identical(got$ch$client$pool$keepalive_timeout_ms, 2147483647L)
   close_connection(got$con)
 })
+
+test_that("the port is 1 to 65535, read as Python reads it (#119)", {
+  # Python's urlparse().port at 3.12 takes ASCII digits, leading zeros
+  # included, from 0 to 65535 (the #110 corpus holds PySpark's answers).
+  # zugrpc refuses port 0, which can't be connected to, so zuspark does too.
+  port <- function(p) parse_spark_url(paste0("sc://h:", p))$port
+  ok <- c("1" = 1L, "2" = 2L, "65534" = 65534L, "65535" = 65535L, "00015002" = 15002L, "000000000000000000065535" = 65535L)
+  for (p in names(ok)) {
+    expect_identical(port(p), ok[[p]], label = p)
+  }
+  for (p in c("0", "00", "65536", "65537", "99999999999999999999", "-1", "1.5", " 1", "x", "\u0661")) {
+    err <- condition_of(port(p))
+    expect_s3_class(err, "zuspark_url_error")
+    expect_identical(err$part, "port", label = p)
+  }
+  # The bounds reach zugrpc's channel, and 0 never does.
+  for (url in c("sc://fixture.invalid:65535", "sc://fixture.invalid:1", "sc://[::1]:65535")) {
+    got <- connect_channel(url)
+    expect_identical(got$ch$origin, sub("^sc", "http", url))
+    close_connection(got$con)
+  }
+  err <- condition_of(connect_channel("sc://fixture.invalid:0"))
+  expect_s3_class(err, "zuspark_url_error")
+  expect_false(inherits(err, "zugrpc_error"))
+})

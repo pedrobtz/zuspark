@@ -9,7 +9,7 @@
       parse_spark_url("sc://h:http")
     Condition
       Error:
-      ! The port 'http' is not a number from 0 to 65535. Please update the URL to follow the correct format, e.g., 'sc://hostname:port'.
+      ! The port 'http' is not a number from 1 to 65535. Please update the URL to follow the correct format, e.g., 'sc://hostname:port'.
     Code
       spark_connect("sc://h", user_agent = 1)
     Condition

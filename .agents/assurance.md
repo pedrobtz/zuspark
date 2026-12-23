@@ -102,7 +102,7 @@ One row per limit the package enforces. "Straddled by" is the test of
 | no progress across three reattaches | consecutive reattaches without a new response | gap #116 |
 | `user_agent` at most 2048 characters once percent-encoded | encoded characters | test-session.R: the user agent may have 2048 characters once quoted as PySpark quotes it (#117) |
 | server at least Spark 3.5.0 | version | gap #118 |
-| port 0 to 65535 | port number | gap #119 |
+| port 1 to 65535 (Python's parser takes 0; zugrpc does not) | port number | test-url.R: the port is 1 to 65535, read as Python reads it (#119) |
 | `deadline` above 0, default 30 | seconds | gap #120 |
 | `grpc_max_message_size`, a whole number from 1 to 4294967295, passed on as zugrpc's `max_message` | bytes | test-url.R: grpc_max_message_size is a whole number of bytes from 1 to 2^32 - 1 (#103, #121) |
 | `grpc_keepalive_time_ms` and `grpc_keepalive_timeout_ms`, whole milliseconds from 1 to 2147483647, passed to `zugrpc::grpc_keepalive()` (1 ms to 2147483.647 s) | milliseconds | test-url.R: keepalive times are whole milliseconds from 1 to 2^31 - 1, even with keepalive off (#103, #121) |
