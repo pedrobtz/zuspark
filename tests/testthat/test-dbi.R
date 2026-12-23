@@ -258,3 +258,82 @@ test_that("dbplyr's string literals and identifiers are zuspark's quoting (#125)
   }
   expect_false(grepl("${", sent, fixed = TRUE))
 })
+
+int64_cases <- c(
+  "0000000000000001" = "1", "ffffffffffffffff" = "-1", "4000000000000000" = "4611686018427387904",
+  "7fffffffffffffff" = "9223372036854775807", "8000000000000001" = "-9223372036854775807",
+  "0000000000000000" = "0", "00000000ffffffff" = "4294967295", "0000000100000000" = "4294967296",
+  "0020000000000001" = "9007199254740993", "ffdfffffffffffff" = "-9007199254740993",
+  # The bits of a NaN and of R's NA_real_: is.na() on the double is TRUE.
+  "7ff0000000000001" = "9218868437227405313", "7ff00000000007a2" = "9218868437227407266",
+  # bit64's NA_integer64_.
+  "8000000000000000" = NA
+)
+
+test_that("integer64 is written as its decimal text without bit64 loaded (#126)", {
+  expect_false(isNamespaceLoaded("bit64"))
+  x <- integer64_from_hex(names(int64_cases))
+  expected <- ifelse(is.na(int64_cases), "CAST(NULL AS BIGINT)", sprintf("CAST(%s AS BIGINT)", int64_cases))
+  expect_identical(spark_literals(x), unname(expected))
+  # Without bit64, `[` and data.frame() drop the class: build them by hand.
+  df <- data.frame(i = 1:2)
+  df$x <- integer64_from_hex(names(int64_cases)[1:2])
+  expect_identical(
+    spark_values_select(df),
+    "SELECT * FROM VALUES (CAST(1 AS INT), CAST(1 AS BIGINT)), (CAST(2 AS INT), CAST(-1 AS BIGINT)) AS t(`i`, `x`)"
+  )
+  # What spark_config() and spark_connect()'s `...` send.
+  for (i in seq_along(int64_cases)) {
+    one <- integer64_from_hex(names(int64_cases)[[i]])
+    if (is.na(int64_cases[[i]])) {
+      expect_null(scalar_text(one))
+      expect_error(config_value(one), class = "zuspark_error")
+    } else {
+      expect_identical(scalar_text(one), int64_cases[[i]])
+      expect_identical(config_value(one), int64_cases[[i]])
+    }
+  }
+  expect_identical(
+    append_url_params("sc://h", list(n = integer64_from_hex("4000000000000000"))),
+    "sc://h/;n=4611686018427387904"
+  )
+  expect_identical(spark_literals(structure(numeric(), class = "integer64")), character())
+})
+
+test_that("spark_config() sends integer64 as its value, and unsets only for bit64's NA (#126)", {
+  calls <- local_replay("session")
+  con <- replay_connect("session")
+  spark_config(
+    con,
+    zuspark.a = integer64_from_hex("4000000000000000"),
+    zuspark.b = integer64_from_hex("7ff00000000007a2")
+  )
+  expect_identical(
+    calls$requests[[4]]$operation$set$pairs,
+    list(
+      list(key = "zuspark.a", value = "4611686018427387904"),
+      list(key = "zuspark.b", value = "9218868437227407266")
+    )
+  )
+  spark_config(con, zuspark.c = integer64_from_hex("8000000000000000"))
+  expect_identical(calls$requests[[6]]$operation$unset$keys, "zuspark.c")
+  expect_identical(calls$methods[3:6], rep("Config", 4))
+})
+
+test_that("integer64 literals agree with bit64's own text, from a session that has it (#126)", {
+  skip_if(!nzchar(system.file(package = "bit64")), "bit64 is not installed")
+  script <- paste(
+    "set.seed(126); x <- c(bit64::runif64(300), bit64::as.integer64(c(1, -1, 0, NA)));",
+    "hex <- vapply(seq_along(x), function(i) paste(rev(writeBin(unclass(x)[i], raw(), endian = 'little')), collapse = ''), '');",
+    "cat(paste(hex, as.character(x)), sep = '\\n')"
+  )
+  rscript <- file.path(R.home("bin"), "Rscript")
+  out <- system2(rscript, c("-e", shQuote(script)), stdout = TRUE, stderr = FALSE)
+  expect_length(out, 304L)
+  parts <- strsplit(out, " ", fixed = TRUE)
+  hex <- vapply(parts, `[[`, "", 1L)
+  text <- vapply(parts, `[[`, "", 2L)
+  expected <- ifelse(text == "NA", "CAST(NULL AS BIGINT)", sprintf("CAST(%s AS BIGINT)", text))
+  expect_identical(spark_literals(integer64_from_hex(hex)), expected)
+  expect_false(isNamespaceLoaded("bit64"))
+})

@@ -947,6 +947,12 @@ any of them.
   literals and identifiers are `dbQuoteString()`'s and
   `dbQuoteIdentifier()`'s, because a literal written by one route and read
   by the other must mean the same value.
+  *Decided 2026-12-23 (#126):* an `integer64` is written as the decimal
+  text of its 64 bits, read by zuspark itself, not through bit64's
+  methods (the issue's other options: call bit64 when installed, or refuse
+  without it), because loading bit64 from zuspark would change how zuarrow
+  converts every later `BIGINT`, and bit64 is not a dependency; its NA is
+  the bit pattern of -2^63, as in bit64.
 - **D6 (C).** Results are `zuarrow` handles first and data frames
   second; `spark_collect()` is `arrow_to_r()` over `spark_fetch()`.
 - **D7 (C).** Server floor 3.5.0. Spark 3.4 lacks `Interrupt` and

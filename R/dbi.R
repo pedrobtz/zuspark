@@ -136,7 +136,10 @@ spark_literals <- function(x, type = spark_data_type(x)) {
   } else if (inherits(x, "Date")) {
     spark_quote_string(format(x, "%Y-%m-%d"))
   } else if (inherits(x, "integer64")) {
-    as.character(x)
+    # is.na() on the double holding the bits is not bit64's NA either.
+    out <- integer64_text(x)
+    missing <- is.na(out)
+    out
   } else if (is.raw(x) || inherits(x, "blob") || is.list(x)) {
     vapply(x, function(b) {
       if (is.null(b)) "" else paste0("X'", paste(format(as.raw(b)), collapse = ""), "'")

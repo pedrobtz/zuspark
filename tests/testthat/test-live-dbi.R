@@ -160,3 +160,29 @@ test_that("live: dbplyr's literals are zuspark's, through copy_to(), filter() an
   got <- dplyr::collect(dplyr::arrange(dplyr::filter(written, s %in% !!s), i))
   expect_identical(got$s, s)
 })
+
+test_that("live: integer64 values reach Spark as their value, with bit64 not loaded (#126)", {
+  con <- local_live_dbi()
+  # Made from their bits (helper-dbi.R), so that this needs no bit64.
+  hex <- c(
+    "0000000000000001", "ffffffffffffffff", "4000000000000000", "7fffffffffffffff",
+    "8000000000000001", "0020000000000001", "7ff00000000007a2", "8000000000000000"
+  )
+  want <- c(
+    "1", "-1", "4611686018427387904", "9223372036854775807",
+    "-9223372036854775807", "9007199254740993", "9218868437227407266", NA
+  )
+  df <- data.frame(i = seq_along(hex))
+  df$v <- integer64_from_hex(hex)
+  DBI::dbWriteTable(con, "zuspark_live_int64", df, temporary = TRUE, overwrite = TRUE)
+  back <- DBI::dbGetQuery(con, "SELECT CAST(v AS STRING) AS v FROM zuspark_live_int64 ORDER BY i")
+  expect_identical(back$v, want)
+
+  lit <- DBI::dbQuoteLiteral(con, integer64_from_hex("4000000000000000"))
+  got <- DBI::dbGetQuery(con, paste("SELECT CAST(", lit, "AS STRING) AS v"))$v
+  expect_identical(got, "4611686018427387904")
+
+  old <- spark_config(con, zuspark.test.int64 = integer64_from_hex("4000000000000000"))
+  withr::defer(do.call(spark_config, c(list(con), as.list(old))))
+  expect_identical(spark_config(con, "zuspark.test.int64"), c(zuspark.test.int64 = "4611686018427387904"))
+})

@@ -51,7 +51,11 @@ spark_config <- function(con, ...) {
 
   unset <- vapply(
     args,
-    function(v) is.null(v) || (length(v) == 1L && is.na(v)),
+    function(v) {
+      # is.na() on an integer64 needs bit64 loaded; its bits don't (#126).
+      if (inherits(v, "integer64")) v <- integer64_text(v)
+      is.null(v) || (length(v) == 1L && is.na(v))
+    },
     logical(1)
   )
   values <- vapply(args[!unset], config_value, character(1))
