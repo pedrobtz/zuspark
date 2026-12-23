@@ -77,10 +77,13 @@ interrupt_execution <- function(con, op, stream = NULL) {
     try(stream$cancel(), silent = TRUE)
   }
   failure <- NULL
-  ids <- tryCatch(interrupt_rpc(con, op, deadline = cleanup_deadline(con)), error = function(e) {
-    failure <<- e
-    character()
-  })
+  ids <- tryCatch(
+    interrupt_rpc(con, op, deadline = cleanup_deadline(con)),
+    error = function(e) {
+      failure <<- e
+      character()
+    }
+  )
   what <- if (!is.null(failure)) {
     # The Interrupt call itself failed: the job may still be running (#55).
     sprintf(

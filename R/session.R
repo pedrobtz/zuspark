@@ -74,15 +74,30 @@ spark_connect <- function(
   check_text_arg(user_id, "user_id")
   check_text_arg(user_agent, "user_agent")
   # Sent in every request, as UTF-8 (#133).
-  if (!is.null(user_id)) user_id <- utf8_text(user_id, "`user_id`", "zuspark_url_error", "user_id")
-  if (!is.null(user_agent)) user_agent <- utf8_text(user_agent, "`user_agent`", "zuspark_url_error", "user_agent")
+  if (!is.null(user_id)) {
+    user_id <- utf8_text(user_id, "`user_id`", "zuspark_url_error", "user_id")
+  }
+  if (!is.null(user_agent)) {
+    user_agent <- utf8_text(
+      user_agent,
+      "`user_agent`",
+      "zuspark_url_error",
+      "user_agent"
+    )
+  }
   check_deadline(deadline)
   url <- utf8_text(url, "The connection string", "zuspark_url_error", "url")
   url <- append_url_params(url, list(...))
   u <- parse_spark_url(url)
 
-  user_id <- user_id %||% u$user_id %||%
-    utf8_text(default_user_id(), "The user name", "zuspark_url_error", "user_id")
+  user_id <- user_id %||%
+    u$user_id %||%
+    utf8_text(
+      default_user_id(),
+      "The user name",
+      "zuspark_url_error",
+      "user_id"
+    )
   session_id <- session_id %||% u$session_id %||% new_uuid()
   check_session_id(session_id)
   # A classed id, such as zuid's uuid, would never be identical() to the
@@ -311,7 +326,9 @@ check_server_version <- function(con) {
   version <- con$spark_version
   lead <- regmatches(version, regexpr("^[0-9]+\\.[0-9]+(\\.[0-9]+)?", version))
   number <- if (length(lead)) {
-    numeric_version(if (grepl("^[0-9]+\\.[0-9]+$", lead)) paste0(lead, ".0") else lead)
+    numeric_version(
+      if (grepl("^[0-9]+\\.[0-9]+$", lead)) paste0(lead, ".0") else lead
+    )
   }
   if (is.null(number) || number < "3.5.0") {
     # spark_connect() releases the session and closes the channel.
@@ -509,11 +526,18 @@ client_type <- function(user_agent = NULL) {
     env <- Sys.getenv("SPARK_CONNECT_USER_AGENT")
     user_agent <- utf8_text(
       if (nzchar(env)) env else "zuspark",
-      "SPARK_CONNECT_USER_AGENT", "zuspark_url_error", "user_agent"
+      "SPARK_CONNECT_USER_AGENT",
+      "zuspark_url_error",
+      "user_agent"
     )
   }
   # paste() below would translate latin1 to the locale's encoding (#133).
-  user_agent <- utf8_text(user_agent, "`user_agent`", "zuspark_url_error", "user_agent")
+  user_agent <- utf8_text(
+    user_agent,
+    "`user_agent`",
+    "zuspark_url_error",
+    "user_agent"
+  )
   encoded <- quoted_length(user_agent)
   if (encoded > 2048L) {
     zuspark_abort(
@@ -598,7 +622,12 @@ append_url_params <- function(url, params) {
     character(1)
   )
   # Percent-encoded as UTF-8, as the parser decodes them (#133).
-  values <- utf8_text(values, "A parameter in `...`", "zuspark_url_error", "parameter")
+  values <- utf8_text(
+    values,
+    "A parameter in `...`",
+    "zuspark_url_error",
+    "parameter"
+  )
   params_tail <- paste0(
     ";",
     keys,
@@ -648,8 +677,11 @@ connection_credentials <- function(u, metadata) {
   if (is.null(value)) {
     return(NULL)
   }
-  if (!u$tls && !u$host %in% c("localhost", "[::1]") &&
-    !grepl("^127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$", u$host)) {
+  if (
+    !u$tls &&
+      !u$host %in% c("localhost", "[::1]") &&
+      !grepl("^127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$", u$host)
+  ) {
     url_abort(
       "use_ssl",
       "Credentials are sent only over TLS or to localhost: add 'use_ssl=true' to the connection string."
@@ -667,15 +699,30 @@ connection_credentials <- function(u, metadata) {
 # have to be bytes; the value printable ASCII. zugrpc refuses the rest
 # with its own error class (#103); zuspark names the header instead.
 grpc_reserved_headers <- c(
-  "te", "content-type", "content-length", "accept-encoding", "connection",
-  "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "host"
+  "te",
+  "content-type",
+  "content-length",
+  "accept-encoding",
+  "connection",
+  "keep-alive",
+  "proxy-connection",
+  "transfer-encoding",
+  "upgrade",
+  "host"
 )
 
 check_header_text <- function(headers) {
   keys <- tolower(names(headers))
   bad_name <- !grepl("^[0-9a-z_.-]+$", keys) |
-    startsWith(keys, "grpc-") | endsWith(keys, "-bin") | keys %in% grpc_reserved_headers
-  bad_value <- !grepl("^[\\x20-\\x7E]*\\z", headers, perl = TRUE, useBytes = TRUE)
+    startsWith(keys, "grpc-") |
+    endsWith(keys, "-bin") |
+    keys %in% grpc_reserved_headers
+  bad_value <- !grepl(
+    "^[\\x20-\\x7E]*\\z",
+    headers,
+    perl = TRUE,
+    useBytes = TRUE
+  )
   bad <- bad_name | bad_value
   if (any(bad)) {
     url_abort(
@@ -691,7 +738,10 @@ check_header_text <- function(headers) {
   if (any(repeated)) {
     url_abort(
       "headers",
-      sprintf("Header '%s' is given more than once.", names(headers)[repeated][[1L]])
+      sprintf(
+        "Header '%s' is given more than once.",
+        names(headers)[repeated][[1L]]
+      )
     )
   }
   headers
@@ -741,21 +791,38 @@ cleanup_deadline <- function(con) {
 # element is one string, with the list's own names: unlist() would name
 # list(x = c("a", "b")) x1 and x2, and coerce numbers (#131).
 check_headers <- function(headers) {
-  if (is.null(headers) || (!length(headers) && (is.character(headers) || is.list(headers)))) {
+  if (
+    is.null(headers) ||
+      (!length(headers) && (is.character(headers) || is.list(headers)))
+  ) {
     return(character())
   }
   if (is.list(headers) && !is.object(headers)) {
-    single <- vapply(headers, function(h) is.character(h) && length(h) == 1L, logical(1))
+    single <- vapply(
+      headers,
+      function(h) is.character(h) && length(h) == 1L,
+      logical(1)
+    )
     if (!all(single)) {
-      url_abort("headers", "Each element of a `headers` list must be a single string.")
+      url_abort(
+        "headers",
+        "Each element of a `headers` list must be a single string."
+      )
     }
     headers <- stats::setNames(
-      vapply(headers, function(h) as.character(unclass(h)), character(1), USE.NAMES = FALSE),
+      vapply(
+        headers,
+        function(h) as.character(unclass(h)),
+        character(1),
+        USE.NAMES = FALSE
+      ),
       names(headers)
     )
   }
   keys <- names(headers)
-  if (!is.character(headers) || is.null(keys) || anyNA(keys) || any(!nzchar(keys))) {
+  if (
+    !is.character(headers) || is.null(keys) || anyNA(keys) || any(!nzchar(keys))
+  ) {
     url_abort("headers", "`headers` must be a named character vector.")
   }
   stats::setNames(as.character(headers), keys)

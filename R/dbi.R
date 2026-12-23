@@ -61,11 +61,15 @@
 spark_driver <- function() {
   if (!dbi_ready()) {
     why <- if (isNamespaceLoaded("DBI")) {
-      dbi_state$error %||% "DBI was installed after zuspark was loaded: restart R."
+      dbi_state$error %||%
+        "DBI was installed after zuspark was loaded: restart R."
     } else {
       "install.packages(\"DBI\")."
     }
-    zuspark_abort("zuspark_error", paste("`spark_driver()` needs the DBI package:", why))
+    zuspark_abort(
+      "zuspark_error",
+      paste("`spark_driver()` needs the DBI package:", why)
+    )
   }
   methods::new("ZusparkDriver")
 }
@@ -78,7 +82,9 @@ unwrap_con <- function(con) {
   if (isS4(con) && methods::is(con, "ZusparkConnection")) con@con else con
 }
 
-dbi_lossy <- function(lossy = NULL) lossy %||% getOption("zuspark.lossy", "error")
+dbi_lossy <- function(lossy = NULL) {
+  lossy %||% getOption("zuspark.lossy", "error")
+}
 
 # Spark SQL's quoting: identifiers in backticks, strings in single quotes
 # with backslash escapes (spark.sql.parser.escapedStringLiterals is off by
@@ -122,23 +128,47 @@ spark_quote_string <- function(x) {
 
 # Spark's SQL type for an R vector.
 spark_data_type <- function(x) {
-  if (inherits(x, "integer64")) return("BIGINT")
-  if (inherits(x, c("POSIXct", "POSIXlt"))) return("TIMESTAMP")
-  if (inherits(x, "Date")) return("DATE")
-  if (inherits(x, c("difftime", "hms"))) {
-    zuspark_abort("zuspark_error", "Durations and times of day can't be written yet; convert them to numbers or text.")
+  if (inherits(x, "integer64")) {
+    return("BIGINT")
   }
-  if (is.factor(x)) return("STRING")
-  if (is.logical(x)) return("BOOLEAN")
-  if (is.integer(x)) return("INT")
-  if (is.numeric(x)) return("DOUBLE")
-  if (is.character(x)) return("STRING")
-  if (is.raw(x)) return("BINARY")
+  if (inherits(x, c("POSIXct", "POSIXlt"))) {
+    return("TIMESTAMP")
+  }
+  if (inherits(x, "Date")) {
+    return("DATE")
+  }
+  if (inherits(x, c("difftime", "hms"))) {
+    zuspark_abort(
+      "zuspark_error",
+      "Durations and times of day can't be written yet; convert them to numbers or text."
+    )
+  }
+  if (is.factor(x)) {
+    return("STRING")
+  }
+  if (is.logical(x)) {
+    return("BOOLEAN")
+  }
+  if (is.integer(x)) {
+    return("INT")
+  }
+  if (is.numeric(x)) {
+    return("DOUBLE")
+  }
+  if (is.character(x)) {
+    return("STRING")
+  }
+  if (is.raw(x)) {
+    return("BINARY")
+  }
   if (is.list(x)) {
     check_binary(x)
     return("BINARY")
   }
-  zuspark_abort("zuspark_error", sprintf("No Spark type for an R %s.", class(x)[[1L]]))
+  zuspark_abort(
+    "zuspark_error",
+    sprintf("No Spark type for an R %s.", class(x)[[1L]])
+  )
 }
 
 # A list is written as BINARY, one value per element, only when each
@@ -146,12 +176,18 @@ spark_data_type <- function(x) {
 # coerced by as.raw() into bytes it doesn't hold (#127).
 check_binary <- function(x) {
   if (is.data.frame(x)) {
-    zuspark_abort("zuspark_error", "A data frame column can't be written: give each of its columns a column of its own.")
+    zuspark_abort(
+      "zuspark_error",
+      "A data frame column can't be written: give each of its columns a column of its own."
+    )
   }
   if (!all(vapply(x, function(b) is.null(b) || is.raw(b), logical(1)))) {
     zuspark_abort(
       "zuspark_error",
-      sprintf("A list (here a %s) is written as BINARY only when each element is a raw vector or NULL.", class(x)[[1L]])
+      sprintf(
+        "A list (here a %s) is written as BINARY only when each element is a raw vector or NULL.",
+        class(x)[[1L]]
+      )
     )
   }
   invisible()
@@ -182,9 +218,17 @@ spark_literals <- function(x, type = spark_data_type(x)) {
     missing <- is.na(out)
     out
   } else if (is.raw(x) || is.list(x)) {
-    vapply(x, function(b) {
-      if (is.null(b)) "" else paste0("X'", paste(format(b), collapse = ""), "'")
-    }, character(1))
+    vapply(
+      x,
+      function(b) {
+        if (is.null(b)) {
+          ""
+        } else {
+          paste0("X'", paste(format(b), collapse = ""), "'")
+        }
+      },
+      character(1)
+    )
   } else if (is.integer(x)) {
     as.character(x)
   } else {
@@ -193,7 +237,11 @@ spark_literals <- function(x, type = spark_data_type(x)) {
     # 0 and 0.5 as a DECIMAL (#143). A cast to DECIMAL is written from the
     # shortest exact text instead, since a double's 17 digits are noise
     # there.
-    out <- if (is_decimal_type(type)) decimal_text(x) else paste0(sprintf("%.17g", x), "D")
+    out <- if (is_decimal_type(type)) {
+      decimal_text(x)
+    } else {
+      paste0(sprintf("%.17g", x), "D")
+    }
     out[is.nan(x)] <- "'NaN'"
     out[x %in% Inf] <- "'Infinity'"
     out[x %in% -Inf] <- "'-Infinity'"
@@ -225,7 +273,10 @@ spark_values_select <- function(df, types = NULL) {
   if (length(types)) {
     unknown <- setdiff(names(types), names(df))
     if (is.null(names(types)) || length(unknown)) {
-      zuspark_abort("zuspark_error", "`field.types` must be named by columns of `value`.")
+      zuspark_abort(
+        "zuspark_error",
+        "`field.types` must be named by columns of `value`."
+      )
     }
     col_types[names(types)] <- types
   }
@@ -251,7 +302,11 @@ write_column_types <- function(df) {
     if (!is.null(dim(col)) || NROW(col) != nrow(df)) {
       zuspark_abort(
         "zuspark_error",
-        sprintf("Column %d (`%s`) is a matrix or data frame: write each of its columns as a column of its own.", i, names(df)[[i]])
+        sprintf(
+          "Column %d (`%s`) is a matrix or data frame: write each of its columns as a column of its own.",
+          i,
+          names(df)[[i]]
+        )
       )
     }
   }
@@ -272,7 +327,10 @@ dbi_write_value <- function(value, row.names) {
   if (nrow(value) > limit) {
     zuspark_warn(
       "zuspark_write_warning",
-      sprintf("Writing %d rows as SQL literals is slow; zuspark is meant for small tables here.", nrow(value)),
+      sprintf(
+        "Writing %d rows as SQL literals is slow; zuspark is meant for small tables here.",
+        nrow(value)
+      ),
       rows = nrow(value)
     )
   }
@@ -281,7 +339,17 @@ dbi_write_value <- function(value, row.names) {
 
 # DBI's arguments that other drivers take and zuspark doesn't: refused
 # rather than sent to the server as headers.
-dbi_foreign_args <- c("bigint", "timezone", "timezone_out", "dbname", "host", "port", "user", "password", "drv")
+dbi_foreign_args <- c(
+  "bigint",
+  "timezone",
+  "timezone_out",
+  "dbname",
+  "host",
+  "port",
+  "user",
+  "password",
+  "drv"
+)
 
 register_dbi <- function(ns) {
   if (dbi_ready() || !requireNamespace("DBI", quietly = TRUE)) {
@@ -296,7 +364,10 @@ register_dbi <- function(ns) {
     },
     error = function(e) {
       dbi_state$error <- conditionMessage(e)
-      warning(sprintf("zuspark's DBI driver is unavailable: %s", conditionMessage(e)), call. = FALSE)
+      warning(
+        sprintf("zuspark's DBI driver is unavailable: %s", conditionMessage(e)),
+        call. = FALSE
+      )
     }
   )
   invisible()
@@ -314,42 +385,73 @@ define_dbi <- function(ns) {
     }
   }
   methods::setClass("ZusparkDriver", contains = "DBIDriver", where = ns)
-  methods::setClass("ZusparkConnection", contains = "DBIConnection", slots = c(con = "ANY"), where = ns)
-  methods::setClass("ZusparkResult", contains = "DBIResult", slots = c(state = "environment"), where = ns)
+  methods::setClass(
+    "ZusparkConnection",
+    contains = "DBIConnection",
+    slots = c(con = "ANY"),
+    where = ns
+  )
+  methods::setClass(
+    "ZusparkResult",
+    contains = "DBIResult",
+    slots = c(state = "environment"),
+    where = ns
+  )
 
   data_type <- function(dbObj, obj, ...) {
-    if (is.data.frame(obj)) vapply(obj, spark_data_type, character(1)) else spark_data_type(obj)
+    if (is.data.frame(obj)) {
+      vapply(obj, spark_data_type, character(1))
+    } else {
+      spark_data_type(obj)
+    }
   }
-  setMethod(methods::show, "ZusparkDriver", function(object) cat("<ZusparkDriver>\n"))
-  setMethod(methods::show, "ZusparkConnection", function(object) print(object@con))
+  setMethod(methods::show, "ZusparkDriver", function(object) {
+    cat("<ZusparkDriver>\n")
+  })
+  setMethod(methods::show, "ZusparkConnection", function(object) {
+    print(object@con)
+  })
   setMethod(DBI::dbGetInfo, "ZusparkDriver", function(dbObj, ...) {
-    list(driver.version = utils::packageVersion("zuspark"), client.version = sub("^v", "", descriptor_version()[["spark"]]))
+    list(
+      driver.version = utils::packageVersion("zuspark"),
+      client.version = sub("^v", "", descriptor_version()[["spark"]])
+    )
   })
   setMethod(DBI::dbIsValid, "ZusparkDriver", function(dbObj, ...) TRUE)
   setMethod(DBI::dbDataType, "ZusparkDriver", data_type)
 
-  setMethod(DBI::dbConnect, "ZusparkDriver", function(drv, url = Sys.getenv("SPARK_REMOTE"), ..., con = NULL) {
-    foreign <- intersect(names(list(...)), dbi_foreign_args)
-    if (length(foreign)) {
-      zuspark_abort(
-        "zuspark_error",
-        sprintf("`dbConnect()` takes no `%s` for Spark: see `?spark_connect` for what it takes.", foreign[[1L]])
-      )
+  setMethod(
+    DBI::dbConnect,
+    "ZusparkDriver",
+    function(drv, url = Sys.getenv("SPARK_REMOTE"), ..., con = NULL) {
+      foreign <- intersect(names(list(...)), dbi_foreign_args)
+      if (length(foreign)) {
+        zuspark_abort(
+          "zuspark_error",
+          sprintf(
+            "`dbConnect()` takes no `%s` for Spark: see `?spark_connect` for what it takes.",
+            foreign[[1L]]
+          )
+        )
+      }
+      # The connection is made already: a url or parameters given with it
+      # would be dropped without a word (#144).
+      if (!is.null(con) && (!missing(url) || ...length())) {
+        zuspark_abort(
+          "zuspark_error",
+          "`dbConnect()` with `con` takes no `url` or other arguments, which it would ignore: pass them to `spark_connect()`."
+        )
+      }
+      con <- con %||% spark_connect(url, ...)
+      if (!inherits(con, "zuspark_connection")) {
+        zuspark_abort(
+          "zuspark_error",
+          "`con` must be a connection from `spark_connect()`."
+        )
+      }
+      methods::new("ZusparkConnection", con = con)
     }
-    # The connection is made already: a url or parameters given with it
-    # would be dropped without a word (#144).
-    if (!is.null(con) && (!missing(url) || ...length())) {
-      zuspark_abort(
-        "zuspark_error",
-        "`dbConnect()` with `con` takes no `url` or other arguments, which it would ignore: pass them to `spark_connect()`."
-      )
-    }
-    con <- con %||% spark_connect(url, ...)
-    if (!inherits(con, "zuspark_connection")) {
-      zuspark_abort("zuspark_error", "`con` must be a connection from `spark_connect()`.")
-    }
-    methods::new("ZusparkConnection", con = con)
-  })
+  )
   setMethod(DBI::dbDisconnect, "ZusparkConnection", function(conn, ...) {
     if (is_released(conn@con)) {
       warning("The connection is already disconnected.", call. = FALSE)
@@ -368,28 +470,60 @@ define_dbi <- function(ns) {
   })
   setMethod(DBI::dbGetInfo, "ZusparkConnection", function(dbObj, ...) {
     con <- dbObj@con
-    target <- regmatches(con$endpoint, regexec("^https?://(.*):([0-9]+)$", con$endpoint))[[1L]]
+    target <- regmatches(
+      con$endpoint,
+      regexec("^https?://(.*):([0-9]+)$", con$endpoint)
+    )[[1L]]
     list(
-      dbname = "spark", db.version = con$spark_version, url = con$url,
+      dbname = "spark",
+      db.version = con$spark_version,
+      url = con$url,
       host = if (length(target) == 3L) target[[2L]] else NA_character_,
-      port = if (length(target) == 3L) as.integer(target[[3L]]) else NA_integer_,
-      session_id = con$session_id, username = con$user_id
+      port = if (length(target) == 3L) {
+        as.integer(target[[3L]])
+      } else {
+        NA_integer_
+      },
+      session_id = con$session_id,
+      username = con$user_id
     )
   })
   setMethod(DBI::dbDataType, "ZusparkConnection", data_type)
-  setMethod(DBI::dbQuoteIdentifier, c("ZusparkConnection", "character"), function(conn, x, ...) {
-    DBI::SQL(spark_quote_identifier(x), names = names(x))
-  })
-  setMethod(DBI::dbQuoteIdentifier, c("ZusparkConnection", "SQL"), function(conn, x, ...) x)
-  setMethod(DBI::dbQuoteIdentifier, c("ZusparkConnection", "Id"), function(conn, x, ...) {
-    DBI::SQL(paste(spark_quote_identifier(x@name), collapse = "."))
-  })
-  setMethod(DBI::dbQuoteString, c("ZusparkConnection", "character"), function(conn, x, ...) {
-    DBI::SQL(spark_quote_string(x), names = names(x))
-  })
-  setMethod(DBI::dbQuoteString, c("ZusparkConnection", "SQL"), function(conn, x, ...) x)
+  setMethod(
+    DBI::dbQuoteIdentifier,
+    c("ZusparkConnection", "character"),
+    function(conn, x, ...) {
+      DBI::SQL(spark_quote_identifier(x), names = names(x))
+    }
+  )
+  setMethod(
+    DBI::dbQuoteIdentifier,
+    c("ZusparkConnection", "SQL"),
+    function(conn, x, ...) x
+  )
+  setMethod(
+    DBI::dbQuoteIdentifier,
+    c("ZusparkConnection", "Id"),
+    function(conn, x, ...) {
+      DBI::SQL(paste(spark_quote_identifier(x@name), collapse = "."))
+    }
+  )
+  setMethod(
+    DBI::dbQuoteString,
+    c("ZusparkConnection", "character"),
+    function(conn, x, ...) {
+      DBI::SQL(spark_quote_string(x), names = names(x))
+    }
+  )
+  setMethod(
+    DBI::dbQuoteString,
+    c("ZusparkConnection", "SQL"),
+    function(conn, x, ...) x
+  )
   setMethod(DBI::dbQuoteLiteral, "ZusparkConnection", function(conn, x, ...) {
-    if (methods::is(x, "SQL")) return(x)
+    if (methods::is(x, "SQL")) {
+      return(x)
+    }
     DBI::SQL(spark_literals(x))
   })
 
@@ -400,7 +534,14 @@ define_dbi <- function(ns) {
   # an error of it, as the result and its rows would be (#140). A stale
   # result is closed only once the new query has run, so that a query
   # that fails, or a connection that is closed, leaves it open (#146).
-  open_result <- function(conn, statement, lossy, x, data, is_statement = FALSE) {
+  open_result <- function(
+    conn,
+    statement,
+    lossy,
+    x,
+    data,
+    is_statement = FALSE
+  ) {
     shared <- connection_state(conn@con)
     close_open_result(shared, "Closing the open result of this connection.")
     ticket <- new.env(parent = emptyenv())
@@ -433,24 +574,47 @@ define_dbi <- function(ns) {
   # with no rows, so that a result kept after its end holds none.
   keep_rows <- function(state, data) {
     state$total <- nrow(data)
-    state$data <- if (state$fetched >= state$total) data[0L, , drop = FALSE] else data
+    state$data <- if (state$fetched >= state$total) {
+      data[0L, , drop = FALSE]
+    } else {
+      data
+    }
   }
-  setMethod(DBI::dbSendQuery, c("ZusparkConnection", "character"), function(conn, statement, ..., lossy = NULL) {
-    check_no_params(...)
-    x <- spark_sql(conn@con, statement)
-    open_result(conn, statement, lossy, x, if (is.data.frame(x)) x)
-  })
-  setMethod(DBI::dbSendStatement, c("ZusparkConnection", "character"), function(conn, statement, ...) {
-    check_no_params(...)
-    spark_execute(conn@con, statement)
-    open_result(conn, statement, NULL, NULL, data.frame(), is_statement = TRUE)
-  })
-  setMethod(DBI::dbExecute, c("ZusparkConnection", "character"), function(conn, statement, ...) {
-    check_no_params(...)
-    spark_execute(conn@con, statement)
-    # Spark does not report rows affected; DBI's value for unknown.
-    NA_integer_
-  })
+  setMethod(
+    DBI::dbSendQuery,
+    c("ZusparkConnection", "character"),
+    function(conn, statement, ..., lossy = NULL) {
+      check_no_params(...)
+      x <- spark_sql(conn@con, statement)
+      open_result(conn, statement, lossy, x, if (is.data.frame(x)) x)
+    }
+  )
+  setMethod(
+    DBI::dbSendStatement,
+    c("ZusparkConnection", "character"),
+    function(conn, statement, ...) {
+      check_no_params(...)
+      spark_execute(conn@con, statement)
+      open_result(
+        conn,
+        statement,
+        NULL,
+        NULL,
+        data.frame(),
+        is_statement = TRUE
+      )
+    }
+  )
+  setMethod(
+    DBI::dbExecute,
+    c("ZusparkConnection", "character"),
+    function(conn, statement, ...) {
+      check_no_params(...)
+      spark_execute(conn@con, statement)
+      # Spark does not report rows affected; DBI's value for unknown.
+      NA_integer_
+    }
+  )
 
   valid_state <- function(res) {
     state <- res@state
@@ -458,7 +622,10 @@ define_dbi <- function(ns) {
       zuspark_abort("zuspark_error", "This result was cleared.")
     }
     if (is_released(state$conn@con)) {
-      zuspark_abort("zuspark_error", "This result's connection was disconnected.")
+      zuspark_abort(
+        "zuspark_error",
+        "This result's connection was disconnected."
+      )
     }
     state
   }
@@ -466,11 +633,21 @@ define_dbi <- function(ns) {
     state <- valid_state(res)
     # DBI: NA is as many rows as the driver likes, at least one. These are
     # all read already, so it is all of them.
-    if ((is.logical(n) || is.numeric(n)) && length(n) == 1L && is.na(n) && !is.nan(n)) {
+    if (
+      (is.logical(n) || is.numeric(n)) &&
+        length(n) == 1L &&
+        is.na(n) &&
+        !is.nan(n)
+    ) {
       n <- -1
     }
-    if (!is.numeric(n) || length(n) != 1L || is.na(n) || (n != -1 && n < 0) ||
-      (is.finite(n) && n != round(n))) {
+    if (
+      !is.numeric(n) ||
+        length(n) != 1L ||
+        is.na(n) ||
+        (n != -1 && n < 0) ||
+        (is.finite(n) && n != round(n))
+    ) {
       zuspark_abort("zuspark_error", "`n` must be a whole number, -1 or Inf.")
     }
     if (state$is_statement) {
@@ -478,14 +655,21 @@ define_dbi <- function(ns) {
     }
     if (is.null(state$total)) {
       x <- state$x
-      keep_rows(state, tryCatch(
-        spark_collect(x, lossy = state$lossy),
-        # No rows, nothing to lose: dbplyr reads a table's columns this
-        # way (WHERE 0 = 1), and a DECIMAL column must not stop it.
-        zuarrow_lossy_error = function(e) {
-          if (identical(x$rows, 0)) spark_collect(x, lossy = "allow") else stop(e)
-        }
-      ))
+      keep_rows(
+        state,
+        tryCatch(
+          spark_collect(x, lossy = state$lossy),
+          # No rows, nothing to lose: dbplyr reads a table's columns this
+          # way (WHERE 0 = 1), and a DECIMAL column must not stop it.
+          zuarrow_lossy_error = function(e) {
+            if (identical(x$rows, 0)) {
+              spark_collect(x, lossy = "allow")
+            } else {
+              stop(e)
+            }
+          }
+        )
+      )
     }
     from <- state$fetched
     left <- state$total - from
@@ -498,7 +682,8 @@ define_dbi <- function(ns) {
   })
   setMethod(DBI::dbHasCompleted, "ZusparkResult", function(res, ...) {
     state <- valid_state(res)
-    state$is_statement || (!is.null(state$total) && state$fetched >= state$total)
+    state$is_statement ||
+      (!is.null(state$total) && state$fetched >= state$total)
   })
   setMethod(DBI::dbClearResult, "ZusparkResult", function(res, ...) {
     state <- res@state
@@ -513,8 +698,12 @@ define_dbi <- function(ns) {
   setMethod(DBI::dbIsValid, "ZusparkResult", function(dbObj, ...) {
     !dbObj@state$ticket$cleared && !is_released(dbObj@state$conn@con)
   })
-  setMethod(DBI::dbGetStatement, "ZusparkResult", function(res, ...) valid_state(res)$statement)
-  setMethod(DBI::dbGetRowCount, "ZusparkResult", function(res, ...) as.integer(valid_state(res)$fetched))
+  setMethod(DBI::dbGetStatement, "ZusparkResult", function(res, ...) {
+    valid_state(res)$statement
+  })
+  setMethod(DBI::dbGetRowCount, "ZusparkResult", function(res, ...) {
+    as.integer(valid_state(res)$fetched)
+  })
   setMethod(DBI::dbGetRowsAffected, "ZusparkResult", function(res, ...) {
     if (valid_state(res)$is_statement) NA_integer_ else 0L
   })
@@ -522,7 +711,11 @@ define_dbi <- function(ns) {
     state <- valid_state(res)
     if (inherits(state$x, "zuspark_query")) {
       schema <- spark_schema(state$x)
-      return(data.frame(name = schema$name, type = schema$type, stringsAsFactors = FALSE))
+      return(data.frame(
+        name = schema$name,
+        type = schema$type,
+        stringsAsFactors = FALSE
+      ))
     }
     df <- state$data %||% data.frame()
     types <- tolower(vapply(df, spark_data_type, character(1)))
@@ -541,7 +734,11 @@ define_dbi <- function(ns) {
         TRUE
       },
       zuspark_sql_error = function(e) {
-        if (identical(e$error_class, "TABLE_OR_VIEW_NOT_FOUND")) FALSE else stop(e)
+        if (identical(e$error_class, "TABLE_OR_VIEW_NOT_FOUND")) {
+          FALSE
+        } else {
+          stop(e)
+        }
       }
     )
   })
@@ -549,50 +746,106 @@ define_dbi <- function(ns) {
     sql <- paste("SELECT * FROM", dbi_table_name(conn, name))
     spark_schema(spark_sql(conn@con, sql))$name
   })
-  set_name_method(DBI::dbRemoveTable, function(conn, name, ..., temporary = FALSE, fail_if_missing = TRUE) {
-    if_exists <- if (fail_if_missing) "" else "IF EXISTS "
-    # DROP TABLE drops a temporary view too.
-    spark_execute(conn@con, paste0("DROP TABLE ", if_exists, dbi_table_name(conn, name)))
-    invisible(TRUE)
-  })
-  set_name_method(DBI::dbWriteTable, extra = "data.frame", function(conn, name, value, ..., row.names = FALSE, overwrite = FALSE, append = FALSE, field.types = NULL, temporary = FALSE) {
-    if (overwrite && append) {
-      zuspark_abort("zuspark_error", "Choose `overwrite` or `append`, not both.")
+  set_name_method(
+    DBI::dbRemoveTable,
+    function(conn, name, ..., temporary = FALSE, fail_if_missing = TRUE) {
+      if_exists <- if (fail_if_missing) "" else "IF EXISTS "
+      # DROP TABLE drops a temporary view too.
+      spark_execute(
+        conn@con,
+        paste0("DROP TABLE ", if_exists, dbi_table_name(conn, name))
+      )
+      invisible(TRUE)
     }
-    if (append && length(field.types)) {
-      zuspark_abort("zuspark_error", "`field.types` can't be given with `append = TRUE`.")
-    }
-    value <- dbi_write_value(value, row.names)
-    table <- dbi_table_name(conn, name)
-    exists <- DBI::dbExistsTable(conn, name)
-    if (exists && !overwrite && !append) {
-      zuspark_abort("zuspark_error", sprintf("Table %s exists: pass `overwrite = TRUE` or `append = TRUE`.", table))
-    }
-    if (append && exists) {
-      if (temporary) {
-        zuspark_abort("zuspark_error", "A temporary table is a view, which can't be appended to.")
+  )
+  set_name_method(
+    DBI::dbWriteTable,
+    extra = "data.frame",
+    function(
+      conn,
+      name,
+      value,
+      ...,
+      row.names = FALSE,
+      overwrite = FALSE,
+      append = FALSE,
+      field.types = NULL,
+      temporary = FALSE
+    ) {
+      if (overwrite && append) {
+        zuspark_abort(
+          "zuspark_error",
+          "Choose `overwrite` or `append`, not both."
+        )
       }
-      dbi_insert(conn, table, value)
-    } else if (temporary) {
-      spark_execute(conn@con, sprintf(
-        "CREATE OR REPLACE TEMPORARY VIEW %s AS %s", table, spark_values_select(value, field.types)
-      ))
-    } else {
-      # Spark's session catalog has no CREATE OR REPLACE TABLE ... AS for
-      # its default tables, so an overwrite drops first.
-      if (exists) spark_execute(conn@con, paste("DROP TABLE", table))
-      spark_execute(conn@con, sprintf("CREATE TABLE %s AS %s", table, spark_values_select(value, field.types)))
+      if (append && length(field.types)) {
+        zuspark_abort(
+          "zuspark_error",
+          "`field.types` can't be given with `append = TRUE`."
+        )
+      }
+      value <- dbi_write_value(value, row.names)
+      table <- dbi_table_name(conn, name)
+      exists <- DBI::dbExistsTable(conn, name)
+      if (exists && !overwrite && !append) {
+        zuspark_abort(
+          "zuspark_error",
+          sprintf(
+            "Table %s exists: pass `overwrite = TRUE` or `append = TRUE`.",
+            table
+          )
+        )
+      }
+      if (append && exists) {
+        if (temporary) {
+          zuspark_abort(
+            "zuspark_error",
+            "A temporary table is a view, which can't be appended to."
+          )
+        }
+        dbi_insert(conn, table, value)
+      } else if (temporary) {
+        spark_execute(
+          conn@con,
+          sprintf(
+            "CREATE OR REPLACE TEMPORARY VIEW %s AS %s",
+            table,
+            spark_values_select(value, field.types)
+          )
+        )
+      } else {
+        # Spark's session catalog has no CREATE OR REPLACE TABLE ... AS for
+        # its default tables, so an overwrite drops first.
+        if (exists) {
+          spark_execute(conn@con, paste("DROP TABLE", table))
+        }
+        spark_execute(
+          conn@con,
+          sprintf(
+            "CREATE TABLE %s AS %s",
+            table,
+            spark_values_select(value, field.types)
+          )
+        )
+      }
+      invisible(TRUE)
     }
-    invisible(TRUE)
-  })
-  set_name_method(DBI::dbAppendTable, extra = "data.frame", function(conn, name, value, ..., row.names = NULL) {
-    if (!is.null(row.names)) {
-      zuspark_abort("zuspark_error", "`dbAppendTable()` takes no `row.names`; DBI requires it to be NULL.")
+  )
+  set_name_method(
+    DBI::dbAppendTable,
+    extra = "data.frame",
+    function(conn, name, value, ..., row.names = NULL) {
+      if (!is.null(row.names)) {
+        zuspark_abort(
+          "zuspark_error",
+          "`dbAppendTable()` takes no `row.names`; DBI requires it to be NULL."
+        )
+      }
+      value <- dbi_write_value(value, FALSE)
+      dbi_insert(conn, dbi_table_name(conn, name), value)
+      invisible(nrow(value))
     }
-    value <- dbi_write_value(value, FALSE)
-    dbi_insert(conn, dbi_table_name(conn, name), value)
-    invisible(nrow(value))
-  })
+  )
   setMethod(DBI::dbBegin, "ZusparkConnection", function(conn, ...) {
     zuspark_abort("zuspark_error", "Spark has no transactions.")
   })
@@ -608,13 +861,24 @@ define_dbi <- function(ns) {
 # Rows go in by column name, as DBI requires, not by position.
 dbi_insert <- function(conn, table, value) {
   columns <- paste(spark_quote_identifier(names(value)), collapse = ", ")
-  spark_execute(conn@con, sprintf("INSERT INTO %s (%s) %s", table, columns, spark_values_select(value)))
+  spark_execute(
+    conn@con,
+    sprintf(
+      "INSERT INTO %s (%s) %s",
+      table,
+      columns,
+      spark_values_select(value)
+    )
+  )
 }
 
 check_no_params <- function(...) {
   args <- list(...)
   if ("params" %in% names(args) && length(args$params)) {
-    zuspark_abort("zuspark_error", "Parameterised queries are not supported yet; put the values in the SQL.")
+    zuspark_abort(
+      "zuspark_error",
+      "Parameterised queries are not supported yet; put the values in the SQL."
+    )
   }
   invisible()
 }
@@ -624,7 +888,9 @@ check_no_params <- function(...) {
 # write), registered into dbplyr's namespace. Called when dbplyr is loaded,
 # never loading it.
 register_dbplyr <- function() {
-  if (isTRUE(dbi_state$dbplyr) || !dbi_ready() || !isNamespaceLoaded("dbplyr")) {
+  if (
+    isTRUE(dbi_state$dbplyr) || !dbi_ready() || !isNamespaceLoaded("dbplyr")
+  ) {
     return(invisible())
   }
   ns <- asNamespace("dbplyr")
@@ -633,7 +899,12 @@ register_dbplyr <- function() {
   for (method in ls(table)) {
     if (endsWith(method, suffix)) {
       generic <- substr(method, 1L, nchar(method) - nchar(suffix))
-      registerS3method(generic, "ZusparkConnection", table[[method]], envir = ns)
+      registerS3method(
+        generic,
+        "ZusparkConnection",
+        table[[method]],
+        envir = ns
+      )
     }
   }
   # dbplyr's Spark SQL dialect quotes strings and identifiers itself,
@@ -643,35 +914,73 @@ register_dbplyr <- function() {
   # dbQuoteString() and dbQuoteIdentifier() already.
   spark_dialect <- table[["sql_dialect.Spark SQL"]]
   if (!is.null(spark_dialect)) {
-    registerS3method("sql_dialect", "ZusparkConnection", function(con) {
-      dialect <- spark_dialect(con)
-      dialect$quote_identifier <- function(x) dbplyr_quote(x, spark_quote_identifier)
-      class(dialect) <- c("sql_dialect_zuspark", class(dialect))
-      dialect
-    }, envir = ns)
-    registerS3method("sql_escape_string", "sql_dialect_zuspark", function(con, x) {
-      dbplyr_quote(x, spark_quote_string)
-    }, envir = ns)
+    registerS3method(
+      "sql_dialect",
+      "ZusparkConnection",
+      function(con) {
+        dialect <- spark_dialect(con)
+        dialect$quote_identifier <- function(x) {
+          dbplyr_quote(x, spark_quote_identifier)
+        }
+        class(dialect) <- c("sql_dialect_zuspark", class(dialect))
+        dialect
+      },
+      envir = ns
+    )
+    registerS3method(
+      "sql_escape_string",
+      "sql_dialect_zuspark",
+      function(con, x) {
+        dbplyr_quote(x, spark_quote_string)
+      },
+      envir = ns
+    )
   }
   if (is.null(table[["dbplyr_edition.Spark SQL"]])) {
-    registerS3method("dbplyr_edition", "ZusparkConnection", function(con) 2L, envir = ns)
+    registerS3method(
+      "dbplyr_edition",
+      "ZusparkConnection",
+      function(con) 2L,
+      envir = ns
+    )
   }
   # copy_to(temporary = FALSE) and compute(temporary = FALSE) with
   # overwrite: Spark's session catalog has no CREATE OR REPLACE TABLE for
   # its default tables, so the table is dropped first.
   spark_compute <- table[["db_compute.Spark SQL"]]
   if (!is.null(spark_compute)) {
-    registerS3method("db_compute", "ZusparkConnection", function(con, table, sql, ..., overwrite = FALSE, temporary = TRUE) {
-      if (!temporary && overwrite) {
-        DBI::dbRemoveTable(con, DBI::SQL(as.character(table)), fail_if_missing = FALSE)
-        overwrite <- FALSE
-      }
-      spark_compute(con, table, sql, ..., overwrite = overwrite, temporary = temporary)
-    }, envir = ns)
+    registerS3method(
+      "db_compute",
+      "ZusparkConnection",
+      function(con, table, sql, ..., overwrite = FALSE, temporary = TRUE) {
+        if (!temporary && overwrite) {
+          DBI::dbRemoveTable(
+            con,
+            DBI::SQL(as.character(table)),
+            fail_if_missing = FALSE
+          )
+          overwrite <- FALSE
+        }
+        spark_compute(
+          con,
+          table,
+          sql,
+          ...,
+          overwrite = overwrite,
+          temporary = temporary
+        )
+      },
+      envir = ns
+    )
   }
-  registerS3method("db_connection_describe", "ZusparkConnection", function(con, ...) {
-    sprintf("Spark %s at %s", con@con$spark_version %||% "?", con@con$url)
-  }, envir = ns)
+  registerS3method(
+    "db_connection_describe",
+    "ZusparkConnection",
+    function(con, ...) {
+      sprintf("Spark %s at %s", con@con$spark_version %||% "?", con@con$url)
+    },
+    envir = ns
+  )
   dbi_state$dbplyr <- TRUE
   invisible()
 }

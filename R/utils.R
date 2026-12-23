@@ -52,7 +52,9 @@ scalar_text <- function(v) {
 # of the error.
 utf8_text <- function(x, what, class = "zuspark_error", part = NULL) {
   enc <- Encoding(x)
-  native <- enc == "unknown" & !is.na(x) & grepl("[\\x80-\\xff]", x, perl = TRUE, useBytes = TRUE)
+  native <- enc == "unknown" &
+    !is.na(x) &
+    grepl("[\\x80-\\xff]", x, perl = TRUE, useBytes = TRUE)
   out <- enc2utf8(x)
   if (any(native)) {
     out[native] <- iconv(x[native], "", "UTF-8")
@@ -84,44 +86,59 @@ utf8_text <- function(x, what, class = "zuspark_error", part = NULL) {
 # margin far wider than the error of the comparison. Non-finite values are
 # NA.
 number_text <- function(x) {
-  vapply(as.double(x), function(v) {
-    if (!is.finite(v)) {
-      return(NA_character_)
-    }
-    if (v == 0) {
-      return(sprintf("%.0f", v))
-    }
-    a <- abs(v)
-    e <- floor(log2(a))
-    if (2^e > a) e <- e - 1
-    if (2^(e + 1) <= a) e <- e + 1
-    e <- max(e, -1022)
-    # log10 of the gaps to the doubles above and below; below a power of
-    # two they are twice as dense.
-    gap_up <- (e - 52) * log10(2)
-    gap_down <- if (a == 2^e && e > -1022) gap_up - log10(2) else gap_up
-    digits <- 17L
-    for (d in 15:16) {
-      long <- sprintf("%.*e", d + 19L, a)
-      k <- as.integer(sub("^.*e", "", long))
-      mantissa <- gsub("\\.|e.*$", "", long)
-      # How far `a` lies past its truncation to d digits, in units of the
-      # d-th digit.
-      f <- as.numeric(paste0("0.", substr(mantissa, d + 1L, d + 20L)))
-      gap <- if (abs(f - 0.5) < 1e-6) min(gap_up, gap_down) else if (f > 0.5) gap_up else gap_down
-      half_gap <- 10^(gap - (k - d + 1)) / 2
-      if (min(f, 1 - f) < half_gap * (1 - 1e-9)) {
-        digits <- d
-        break
+  vapply(
+    as.double(x),
+    function(v) {
+      if (!is.finite(v)) {
+        return(NA_character_)
       }
-    }
-    exponent <- as.integer(sub("^.*e", "", sprintf("%.*e", digits - 1L, a)))
-    text <- sprintf("%.*f", max(0L, digits - 1L - exponent), v)
-    if (grepl(".", text, fixed = TRUE)) {
-      text <- sub("\\.?0+$", "", text)
-    }
-    text
-  }, character(1), USE.NAMES = FALSE)
+      if (v == 0) {
+        return(sprintf("%.0f", v))
+      }
+      a <- abs(v)
+      e <- floor(log2(a))
+      if (2^e > a) {
+        e <- e - 1
+      }
+      if (2^(e + 1) <= a) {
+        e <- e + 1
+      }
+      e <- max(e, -1022)
+      # log10 of the gaps to the doubles above and below; below a power of
+      # two they are twice as dense.
+      gap_up <- (e - 52) * log10(2)
+      gap_down <- if (a == 2^e && e > -1022) gap_up - log10(2) else gap_up
+      digits <- 17L
+      for (d in 15:16) {
+        long <- sprintf("%.*e", d + 19L, a)
+        k <- as.integer(sub("^.*e", "", long))
+        mantissa <- gsub("\\.|e.*$", "", long)
+        # How far `a` lies past its truncation to d digits, in units of the
+        # d-th digit.
+        f <- as.numeric(paste0("0.", substr(mantissa, d + 1L, d + 20L)))
+        gap <- if (abs(f - 0.5) < 1e-6) {
+          min(gap_up, gap_down)
+        } else if (f > 0.5) {
+          gap_up
+        } else {
+          gap_down
+        }
+        half_gap <- 10^(gap - (k - d + 1)) / 2
+        if (min(f, 1 - f) < half_gap * (1 - 1e-9)) {
+          digits <- d
+          break
+        }
+      }
+      exponent <- as.integer(sub("^.*e", "", sprintf("%.*e", digits - 1L, a)))
+      text <- sprintf("%.*f", max(0L, digits - 1L - exponent), v)
+      if (grepl(".", text, fixed = TRUE)) {
+        text <- sub("\\.?0+$", "", text)
+      }
+      text
+    },
+    character(1),
+    USE.NAMES = FALSE
+  )
 }
 
 # bit64's integer64 as decimal text, read from the bits themselves:
@@ -136,7 +153,14 @@ integer64_text <- function(x) {
     return(character())
   }
   bytes <- writeBin(as.double(unclass(x)), raw(), size = 8L, endian = "little")
-  words <- readBin(bytes, "integer", n = 4L * n, size = 2L, signed = FALSE, endian = "little")
+  words <- readBin(
+    bytes,
+    "integer",
+    n = 4L * n,
+    size = 2L,
+    signed = FALSE,
+    endian = "little"
+  )
   words <- matrix(words, nrow = n, byrow = TRUE)[, 4:1, drop = FALSE]
   negative <- words[, 1L] >= 32768
   missing <- words[, 1L] == 32768 & rowSums(words[, 2:4, drop = FALSE]) == 0
@@ -155,7 +179,9 @@ integer64_text <- function(x) {
   text <- character(n)
   repeat {
     left <- rowSums(words) > 0
-    if (!any(left)) break
+    if (!any(left)) {
+      break
+    }
     rest <- numeric(n)
     for (j in 1:4) {
       value <- rest * 65536 + words[, j]

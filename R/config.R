@@ -54,12 +54,16 @@ spark_config <- function(con, ...) {
     args,
     function(v) {
       # is.na() on an integer64 needs bit64 loaded; its bits don't (#126).
-      if (inherits(v, "integer64")) v <- integer64_text(v)
+      if (inherits(v, "integer64")) {
+        v <- integer64_text(v)
+      }
       # NULL and NA only: NaN, list(NA) and the like are values, and
       # config_value() refuses them (#144).
       is.null(v) ||
         ((is.logical(v) || is.character(v) || is.numeric(v)) &&
-          length(v) == 1L && is.na(v) && !is.nan(v))
+          length(v) == 1L &&
+          is.na(v) &&
+          !is.nan(v))
     },
     logical(1)
   )

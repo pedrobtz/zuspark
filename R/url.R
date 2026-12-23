@@ -176,7 +176,12 @@ parse_authority <- function(authority, url) {
       # Python: "Invalid IPv6 URL" (#110).
       url_abort(
         "host",
-        sprintf("The IPv6 address in '%s' is followed by '%s', not a port. %s", redact_url(url), port_text, spark_url_hint)
+        sprintf(
+          "The IPv6 address in '%s' is followed by '%s', not a port. %s",
+          redact_url(url),
+          port_text,
+          spark_url_hint
+        )
       )
     }
   } else {
@@ -201,7 +206,11 @@ parse_authority <- function(authority, url) {
   # The host names and IPv6 literals zugrpc takes; Python's parser takes
   # anything, so a name such as 'h;a=1' or an IDN would reach zugrpc and
   # raise its argument error (#103). An IPv6 zone id is not taken either.
-  pattern <- if (bracketed) "^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*$" else "^[A-Za-z0-9_.-]+$"
+  pattern <- if (bracketed) {
+    "^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*$"
+  } else {
+    "^[A-Za-z0-9_.-]+$"
+  }
   if (!grepl(pattern, host)) {
     url_abort(
       "host",
@@ -219,7 +228,9 @@ parse_authority <- function(authority, url) {
 
   if (is.null(port) || !nzchar(port)) {
     port <- 15002L
-  } else if (!grepl("^[0-9]+$", port) || as.numeric(port) > 65535 || as.numeric(port) < 1) {
+  } else if (
+    !grepl("^[0-9]+$", port) || as.numeric(port) > 65535 || as.numeric(port) < 1
+  ) {
     # Python takes port 0, which zugrpc refuses: nothing listens there
     # (#119).
     url_abort(
@@ -268,7 +279,10 @@ spark_url_settings <- function(host, port, params) {
     if (!is.null(value) && !is_string(value)) {
       url_abort(
         key,
-        sprintf("Parameter '%s' is empty: give a value, or leave the parameter out.", key)
+        sprintf(
+          "Parameter '%s' is empty: give a value, or leave the parameter out.",
+          key
+        )
       )
     }
   }
@@ -278,10 +292,30 @@ spark_url_settings <- function(host, port, params) {
   # 0 to 2^32 - 1 bytes, and grpc_keepalive() takes 0.001 to 2147483.647
   # seconds. The keepalive times are checked even with keepalive off, as
   # every other part of the string is.
-  max_message <- url_number(params, "grpc_max_message_size", 128 * 1024^2, 4294967295, "bytes")
-  time_ms <- url_number(params, "grpc_keepalive_time_ms", 60000, 2147483647, "milliseconds")
-  timeout_ms <- url_number(params, "grpc_keepalive_timeout_ms", 20000, 2147483647, "milliseconds")
-  keepalive <- if (!identical(tolower(get("grpc_keepalive_enabled") %||% ""), "false")) {
+  max_message <- url_number(
+    params,
+    "grpc_max_message_size",
+    128 * 1024^2,
+    4294967295,
+    "bytes"
+  )
+  time_ms <- url_number(
+    params,
+    "grpc_keepalive_time_ms",
+    60000,
+    2147483647,
+    "milliseconds"
+  )
+  timeout_ms <- url_number(
+    params,
+    "grpc_keepalive_timeout_ms",
+    20000,
+    2147483647,
+    "milliseconds"
+  )
+  keepalive <- if (
+    !identical(tolower(get("grpc_keepalive_enabled") %||% ""), "false")
+  ) {
     zugrpc::grpc_keepalive(time = time_ms / 1000, timeout = timeout_ms / 1000)
   }
 
@@ -325,7 +359,14 @@ url_number <- function(params, key, default, max, unit) {
 # A bearer token zugrpc can send: printable ASCII, and no space at either
 # end, which a server would trim from the header (#103).
 check_token <- function(token) {
-  if (!grepl("^[\\x21-\\x7E]([\\x20-\\x7E]*[\\x21-\\x7E])?\\z", token, perl = TRUE, useBytes = TRUE)) {
+  if (
+    !grepl(
+      "^[\\x21-\\x7E]([\\x20-\\x7E]*[\\x21-\\x7E])?\\z",
+      token,
+      perl = TRUE,
+      useBytes = TRUE
+    )
+  ) {
     url_abort(
       "token",
       "The token must be printable ASCII, with no space or line break at either end."
@@ -342,7 +383,11 @@ check_session_id <- function(session_id) {
     shown <- if (is.character(session_id) && length(session_id) == 1L) {
       sprintf("'%s'", session_id)
     } else {
-      sprintf("a %s vector of length %d", typeof(session_id), length(session_id))
+      sprintf(
+        "a %s vector of length %d",
+        typeof(session_id),
+        length(session_id)
+      )
     }
     url_abort(
       "session_id",

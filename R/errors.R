@@ -149,7 +149,10 @@ spark_error_details <- function(err, con = err$con) {
   }
   # One the caller changed, say: a zuspark_error, not R's own (#144).
   if (!is_string(id)) {
-    zuspark_abort("zuspark_error", "The error's `error_id` must be a single, non-empty string.")
+    zuspark_abort(
+      "zuspark_error",
+      "The error's `error_id` must be a single, non-empty string."
+    )
   }
   request <- c(session_fields(con), list(error_id = err$error_id))
   response <- tryCatch(
