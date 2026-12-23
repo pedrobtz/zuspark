@@ -119,15 +119,16 @@ test_that("a failed Interrupt call is told apart from a finished operation", {
 })
 
 test_that("spark_interrupt() refuses a query of another connection", {
-  local_replay("sql-query")
-  con <- replay_connect("sql-query")
-  q <- spark_sql(con, "SELECT id, id * 2 AS twice, CAST(id AS STRING) AS s FROM range(5)")
-  # A second connection: a copy of the first, which is not identical() to it.
-  other <- new.env(parent = emptyenv())
-  for (n in ls(con, all.names = TRUE)) assign(n, get(n, con), other)
-  class(other) <- class(con)
-  expect_error(spark_interrupt(other, q), class = "zuspark_error")
-  close_connection(con)
+  # A second connection, with a session of its own. A copy of the first,
+  # with its key, is the same connection (#141, test-lifecycle.R).
+  fake <- local_fake_spark()
+  con <- fake_connect()
+  other <- fake_connect()
+  q <- spark_sql(con, "SELECT 1 AS a")
+  err <- condition_of(spark_interrupt(other, q))
+  expect_s3_class(err, "zuspark_error")
+  expect_false(inherits(err, "zuspark_session_error"))
+  expect_false("Interrupt" %in% fake$methods)
 })
 
 test_that("an interrupt at any read of a running execution interrupts its operation (#137)", {

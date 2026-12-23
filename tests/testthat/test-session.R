@@ -114,7 +114,7 @@ test_that("a server without ReleaseSession (Spark 3.5) still disconnects", {
   }))
   con <- replay_connect("connect")
   expect_true(spark_disconnect(con))
-  expect_true(con$released)
+  expect_true(is_released(con))
 })
 
 test_that("a failed connect closes what it opened", {
@@ -726,16 +726,18 @@ test_that("spark_disconnect() returns TRUE whether or not the server kept the se
       label = name
     )
     expect_identical(calls$methods[[3]], "ReleaseSession", label = name)
-    expect_true(con$released)
-    expect_false(exists(key, envir = channels, inherits = FALSE))
+    expect_true(is_released(con))
+    # The channel is closed and dropped; the released state stays while
+    # the connection holds it, for its copies (#141).
+    expect_null(channels[[key]]$channel)
     expect_false(spark_disconnect(con))
   }
 
   # A connection whose channel is not in this R session still says so.
   local_replay("connect")
   con <- replay_connect("connect")
-  try(zugrpc::grpc_close(channels[[con$channel_key]]), silent = TRUE)
+  try(zugrpc::grpc_close(channels[[con$channel_key]]$channel), silent = TRUE)
   rm(list = con$channel_key, envir = channels)
   expect_error(spark_disconnect(con), class = "zuspark_session_error")
-  expect_true(con$released)
+  expect_true(is_released(con))
 })

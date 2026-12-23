@@ -1,6 +1,8 @@
 # Sessions (design §7.2). A connection is an environment, so that the
-# server-side session id learnt from the first response, and the released
-# state, are shared by every copy of the object.
+# server-side session id learnt from the first response is shared by every
+# reference to it. What every copy of it in this R process shares, copies
+# that unserialize() made included, is in the `channels` registry: the
+# channel, the process that connected, and whether it was released.
 
 #' Connect to a Spark Connect server
 #'
@@ -9,6 +11,15 @@
 #' `Config` call and one `SparkVersion` call, and refuses servers older than
 #' Spark 3.5.0. `spark_disconnect()` releases the session on the server and
 #' closes the channel.
+#'
+#' A copy of the connection, or of a query or error holding it, that
+#' [unserialize()] makes in the same R session shares the connection's
+#' state: a release through either is seen by both, and the session stays
+#' open while a copy in use remains. A copy made in another R session can't
+#' reach the connection. A process forked from the one that connected
+#' (`parallel::mcparallel()`, say) may use the connection, but the session
+#' is its parent's: the child never releases it, and `spark_disconnect()`
+#' there closes only the child's view.
 #'
 #' @param url A connection string, `sc://host:port/;param=value;...`. It
 #'   defaults to the `SPARK_REMOTE` environment variable. The default port
@@ -35,8 +46,8 @@
 #'
 #' @return `spark_connect()` returns a `zuspark_connection`.
 #'   `spark_disconnect()` returns `TRUE` invisibly, also when the server
-#'   had already lost the session (after a restart, say), or `FALSE` if
-#'   `spark_disconnect()` had already released it.
+#'   had already lost the session (after a restart, say) and in a forked
+#'   child, or `FALSE` if `spark_disconnect()` had already released it.
 #' @export
 #' @examplesIf nzchar(Sys.getenv("SPARK_REMOTE"))
 #' con <- spark_connect()
@@ -95,16 +106,15 @@ spark_connect <- function(
   # to zugrpc as call credentials, which zugrpc keeps out of the channel
   # (#163).
   con$channel_key <- new_uuid()
-  channels[[con$channel_key]] <- zugrpc::grpc_channel(
+  class(con) <- "zuspark_connection"
+  channel <- zugrpc::grpc_channel(
     u$url,
     headers = if (length(metadata)) metadata,
     credentials = credentials,
     keepalive = u$keepalive,
     max_message = u$max_message
   )
-  con$released <- FALSE
-  class(con) <- "zuspark_connection"
-  reg.finalizer(con, finalize_connection)
+  hold_connection(con, new_connection_state(con$channel_key, channel))
 
   opened <- FALSE
   tryCatch(
@@ -143,13 +153,19 @@ spark_disconnect <- function(con, allow_reconnect = FALSE) {
   ) {
     zuspark_abort("zuspark_error", "`allow_reconnect` must be TRUE or FALSE.")
   }
-  if (isTRUE(con$released)) {
+  state <- connection_state(con)
+  if (!is.null(state) && state$released) {
     return(invisible(FALSE))
   }
-  on.exit(close_connection(con))
   # A copy made in another R session has no channel here, and says so
   # rather than report a release it could not send (#26).
   connection_channel(con)
+  on.exit(close_connection(con))
+  # A forked child shares the parent's session: it closes only its own
+  # view of the connection, and the parent's session stays open (#138).
+  if (!identical(state$pid, Sys.getpid())) {
+    return(invisible(TRUE))
+  }
   tryCatch(
     release_session(con, allow_reconnect = isTRUE(allow_reconnect)),
     # A server that lost the session, a restart for one, has ended it:
@@ -197,12 +213,15 @@ spark_session_id <- function(con) {
 
 #' @export
 print.zuspark_connection <- function(x, ...) {
-  state <- if (isTRUE(x$released)) {
+  state <- connection_state(x)
+  status <- if (is.null(state)) {
+    "not open in this R session"
+  } else if (state$released) {
     "released"
   } else {
     paste("Spark", x$spark_version %||% "?")
   }
-  cat(sprintf("<zuspark_connection> %s (%s)\n", x$url, state))
+  cat(sprintf("<zuspark_connection> %s (%s)\n", x$url, status))
   cat(sprintf("  session: %s\n", x$session_id))
   invisible(x)
 }
@@ -316,36 +335,121 @@ release_session <- function(
 }
 
 close_connection <- function(con) {
-  con$released <- TRUE
-  key <- con$channel_key
-  if (!is.null(key) && exists(key, envir = channels, inherits = FALSE)) {
-    try(zugrpc::grpc_close(channels[[key]]), silent = TRUE)
-    rm(list = key, envir = channels)
+  close_channel(con$channel_key)
+}
+
+# Ends this process's use of a connection: every copy of it here sees it
+# released, and the channel is closed and dropped. The state stays in the
+# registry, without the channel, while a copy holds it, so that each says
+# "released"; finalize_connection() removes it.
+close_channel <- function(key) {
+  state <- registry_state(key)
+  if (is.null(state)) {
+    return(invisible())
+  }
+  state$released <- TRUE
+  if (!is.null(state$channel)) {
+    try(zugrpc::grpc_close(state$channel), silent = TRUE)
+    state$channel <- NULL
   }
   invisible()
 }
 
-# The connections' channels, by key; see spark_connect().
+# The connections' state, by key; see spark_connect(). One environment
+# per connection made in this R process, shared by every copy of the
+# connection here, the original and those unserialize() made (#141): the
+# zugrpc channel, the process that connected (#138), whether the session
+# was released, and the copies that hold it. It is never serialised: the
+# connection carries only the key.
 channels <- new.env(parent = emptyenv())
 
+new_connection_state <- function(key, channel) {
+  state <- new.env(parent = emptyenv())
+  state$channel <- channel
+  state$pid <- Sys.getpid()
+  state$released <- FALSE
+  state$holders <- list()
+  channels[[key]] <- state
+  state
+}
+
+registry_state <- function(key) {
+  if (!is.character(key) || length(key) != 1L || is.na(key)) {
+    return(NULL)
+  }
+  channels[[key]]
+}
+
+# The connection's state in this R process, or NULL when it has none here:
+# it was made in another R session, or every copy of it here is gone. A
+# copy that unserialize() made in this session is a holder from its first
+# use, so that the session outlives the original while the copy is in use;
+# R runs no code when the copy is made, so a copy never used is not one
+# (#141, design §7.2).
+connection_state <- function(con, hold = TRUE) {
+  state <- registry_state(con$channel_key)
+  if (!is.null(state) && hold && !is_holder(con, state)) {
+    hold_connection(con, state)
+  }
+  state
+}
+
+# Each holder carries a token, an empty environment: a copy that
+# unserialize() made carries a copy of it, which is not identical() to
+# the one in the registry.
+hold_connection <- function(con, state) {
+  token <- new.env(parent = emptyenv())
+  con$holder <- token
+  state$holders <- c(state$holders, list(token))
+  reg.finalizer(con, finalize_connection)
+  invisible(con)
+}
+
+is_holder <- function(con, state) {
+  token <- con$holder
+  is.environment(token) &&
+    any(vapply(state$holders, identical, logical(1), token))
+}
+
+# TRUE when the connection is not open here: released, or not in this R
+# session at all.
+is_released <- function(con) {
+  state <- connection_state(con)
+  is.null(state) || state$released
+}
+
 connection_channel <- function(con) {
-  key <- con$channel_key
-  if (is.null(key) || !exists(key, envir = channels, inherits = FALSE)) {
+  state <- connection_state(con)
+  if (is.null(state) || is.null(state$channel)) {
     zuspark_abort(
       "zuspark_session_error",
       "This connection has no channel in this R session: it was closed, or made in another session. Reconnect with `spark_connect()`."
     )
   }
-  channels[[key]]
+  state$channel
 }
 
-# Best effort, as PySpark's: a short deadline, and never an error from a
-# finalizer.
+# Called when a holder is collected. The last one releases the session,
+# best effort as PySpark's (a short deadline, and never an error from a
+# finalizer), closes the channel and removes the state. In a forked child
+# it does nothing: the session, and the connection the child inherited,
+# are the parent's (#138).
 finalize_connection <- function(con) {
-  if (!isTRUE(con$released)) {
+  state <- connection_state(con, hold = FALSE)
+  if (is.null(state) || !identical(state$pid, Sys.getpid())) {
+    return(invisible())
+  }
+  token <- con$holder
+  others <- Filter(function(h) !identical(h, token), state$holders)
+  if (length(others)) {
+    state$holders <- others
+    return(invisible())
+  }
+  if (!state$released) {
     try(release_session(con, deadline = 5), silent = TRUE)
     close_connection(con)
   }
+  rm(list = con$channel_key, envir = channels)
   invisible()
 }
 
@@ -361,7 +465,12 @@ check_connection <- function(con) {
 
 check_open <- function(con) {
   check_connection(con)
-  if (isTRUE(con$released)) {
+  state <- connection_state(con)
+  if (is.null(state)) {
+    # Made in another R session, or every copy here is gone (#26, #141).
+    connection_channel(con)
+  }
+  if (state$released) {
     zuspark_abort(
       "zuspark_session_error",
       "This session was released by `spark_disconnect()`. Reconnect with `spark_connect()`."

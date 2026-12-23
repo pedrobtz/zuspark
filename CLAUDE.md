@@ -146,8 +146,9 @@ See `.agents/design.md` for the why; this is the where.
 - [R/databricks.R](R/databricks.R): `spark_connect_databricks()`, the
   connection string and compute header Databricks needs.
 - [R/url.R](R/url.R) parses `sc://` strings; [R/session.R](R/session.R)
-  holds the connection, an environment of class `zuspark_connection`, so
-  the server-side id and the released flag are shared by every copy;
+  holds the connection, an environment of class `zuspark_connection`; the
+  `channels` registry holds, by key, what every copy of it in the process
+  shares: the channel, the process that connected and the released flag;
   [R/config.R](R/config.R) is `spark_config()`.
 - [R/conditions.R](R/conditions.R): `zuspark_abort()` raises every
   `zuspark_error`, base R conditions only.

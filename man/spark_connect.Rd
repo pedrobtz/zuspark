@@ -54,8 +54,8 @@ session.}
 \value{
 \code{spark_connect()} returns a \code{zuspark_connection}.
 \code{spark_disconnect()} returns \code{TRUE} invisibly, also when the server
-had already lost the session (after a restart, say), or \code{FALSE} if
-\code{spark_disconnect()} had already released it.
+had already lost the session (after a restart, say) and in a forked
+child, or \code{FALSE} if \code{spark_disconnect()} had already released it.
 }
 \description{
 \code{spark_connect()} opens a session on a Spark Connect endpoint: it builds
@@ -63,6 +63,16 @@ the gRPC channel the connection string describes, proves it with one
 \code{Config} call and one \code{SparkVersion} call, and refuses servers older than
 Spark 3.5.0. \code{spark_disconnect()} releases the session on the server and
 closes the channel.
+}
+\details{
+A copy of the connection, or of a query or error holding it, that
+\code{\link[=unserialize]{unserialize()}} makes in the same R session shares the connection's
+state: a release through either is seen by both, and the session stays
+open while a copy in use remains. A copy made in another R session can't
+reach the connection. A process forked from the one that connected
+(\code{parallel::mcparallel()}, say) may use the connection, but the session
+is its parent's: the child never releases it, and \code{spark_disconnect()}
+there closes only the child's view.
 }
 \examples{
 \dontshow{if (nzchar(Sys.getenv("SPARK_REMOTE"))) withAutoprint(\{ # examplesIf}

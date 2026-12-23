@@ -31,7 +31,7 @@ test_that("live: read, set, unset and restore settings", {
 test_that("live: a released session id is retired unless reconnects are allowed", {
   remote <- live_remote()
   con <- spark_connect(remote)
-  withr::defer(if (!isTRUE(con$released)) spark_disconnect(con))
+  withr::defer(if (!is_released(con)) spark_disconnect(con))
   id <- spark_session_id(con)[["client"]]
   expect_true(spark_disconnect(con))
   # Spark answers INTERNAL with INVALID_HANDLE.SESSION_CLOSED, a session
@@ -42,13 +42,40 @@ test_that("live: a released session id is retired unless reconnects are allowed"
   expect_identical(err$error_class, "INVALID_HANDLE.SESSION_CLOSED")
 
   con2 <- spark_connect(remote)
-  withr::defer(if (!isTRUE(con2$released)) spark_disconnect(con2))
+  withr::defer(if (!is_released(con2)) spark_disconnect(con2))
   id <- spark_session_id(con2)[["client"]]
   expect_true(spark_disconnect(con2, allow_reconnect = TRUE))
   again <- spark_connect(remote, session_id = id)
-  withr::defer(if (!isTRUE(again$released)) spark_disconnect(again))
+  withr::defer(if (!is_released(again)) spark_disconnect(again))
   expect_identical(spark_session_id(again)[["client"]], id)
   spark_disconnect(again)
+})
+
+test_that("live: a forked child that uses, drops or disconnects the connection leaves the parent's session open (#138, #112)", {
+  skip_if(.Platform$OS.type == "windows", "parallel::mcparallel() needs fork(), which Windows does not have")
+  # Not local_live_connection(): its deferred disconnect would hold the
+  # connection, which the child must be able to collect.
+  con <- spark_connect(live_remote())
+  ids <- spark_session_id(con)
+  here <- environment()
+  in_child <- function(expr) {
+    parallel::mccollect(parallel::mcparallel(expr, silent = TRUE), wait = TRUE)[[1L]]
+  }
+  expect_identical(in_child(spark_collect(spark_sql(con, "SELECT 41 + 1 AS x"))$x), 42L)
+  expect_identical(
+    in_child({
+      rm("con", envir = here)
+      invisible(gc())
+      invisible(gc())
+      "collected"
+    }),
+    "collected"
+  )
+  expect_true(in_child(spark_disconnect(con)))
+  # The server still holds the parent's session, under the same ids.
+  expect_identical(spark_collect(spark_sql(con, "SELECT 7 AS x"))$x, 7L)
+  expect_identical(spark_session_id(con), ids)
+  expect_true(spark_disconnect(con))
 })
 
 test_that("live: headers from the string reach the server without breaking calls", {
@@ -77,9 +104,9 @@ test_that("live: after a restart every call is a session error, and disconnect i
   skip_if(!nzchar(restart), "ZUSPARK_TEST_RESTART is not set")
   remote <- live_remote()
   used <- spark_connect(remote)
-  withr::defer(if (!isTRUE(used$released)) close_connection(used))
+  withr::defer(if (!is_released(used)) close_connection(used))
   untouched <- spark_connect(remote)
-  withr::defer(if (!isTRUE(untouched$released)) close_connection(untouched))
+  withr::defer(if (!is_released(untouched)) close_connection(untouched))
   q <- spark_sql(used, "SELECT 1 AS x")
   err <- tryCatch(spark_sql(used, "SELECT * FROM zuspark_live_missing"), error = identity)
   expect_s3_class(err, "zuspark_sql_error")

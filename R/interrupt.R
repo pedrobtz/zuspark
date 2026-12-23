@@ -25,7 +25,9 @@ spark_interrupt <- function(con, x = NULL) {
   con <- unwrap_con(con)
   check_open(con)
   if (inherits(x, "zuspark_query")) {
-    if (!identical(x$con, con)) {
+    # By key: a copy of the query, unserialised in this session, is a
+    # query of the same connection (#141).
+    if (!identical(x$con$channel_key, con$channel_key)) {
       zuspark_abort(
         "zuspark_error",
         "`x` is a query of another connection; interrupt it on that one (#35)."

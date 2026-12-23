@@ -334,14 +334,14 @@ define_dbi <- function(ns) {
     methods::new("ZusparkConnection", con = con)
   })
   setMethod(DBI::dbDisconnect, "ZusparkConnection", function(conn, ...) {
-    if (isTRUE(conn@con$released)) {
+    if (is_released(conn@con)) {
       warning("The connection is already disconnected.", call. = FALSE)
       return(invisible(TRUE))
     }
     invisible(spark_disconnect(conn@con, ...))
   })
   setMethod(DBI::dbIsValid, "ZusparkConnection", function(dbObj, ...) {
-    !isTRUE(dbObj@con$released)
+    !is_released(dbObj@con)
   })
   setMethod(DBI::dbGetInfo, "ZusparkConnection", function(dbObj, ...) {
     con <- dbObj@con

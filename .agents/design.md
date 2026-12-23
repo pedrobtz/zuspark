@@ -532,6 +532,25 @@ callr, future, mirai or targets; with the channel on the connection the
 token went with them. A connection unserialised in another R session has
 no channel there, and every call on it is a `zuspark_session_error`.
 
+*2026-12-23 (#138, #141):* each registry entry is the state every copy
+of a connection in one R process shares: the channel, the process id
+that connected, whether the session was released, and the copies that
+hold it. A copy that `unserialize()` made in the same session holds the
+state from its first use; the last holder to be collected releases the
+session, best effort, and closes the channel. R runs no code when it
+makes a copy, so a copy not yet used when every holder is gone finds the
+session released. Reason: two copies with flags of their own each
+closed the other's channel, and the only alternative to counting copies
+by use, never releasing on collection, would leave a dropped
+connection's session open until R exits (#113). A process forked from
+the one that connected may use the connection, through the HTTP/2
+connection zugrpc's fork guard gives it, but never releases the
+session: its finaliser does nothing, and `spark_disconnect()` there
+closes only its own view and returns `TRUE`. Reason: the session is the
+parent's, and a child's garbage collection released it under the
+parent (the issue's recommendation, as zugrpc's channel guards its own
+socket).
+
 *2026-12-23 (#155):* a server that no longer holds the session answers
 `INVALID_HANDLE.SESSION_CHANGED` (after a restart, for any id seen
 before it), `SESSION_CLOSED` or `SESSION_NOT_FOUND`. These are a
