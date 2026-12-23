@@ -943,6 +943,13 @@ Every condition inherits from `zuspark_error`; tests assert on class.
 
 <!-- markdownlint-enable MD013 -->
 
+*2026-12-23 (#122):* the warning zuspark raises of its own, a DBI write
+of more than `zuspark.write_warn_rows` rows as SQL literals, is a
+`zuspark_write_warning` carrying `rows`; it inherits `zuspark_warning`,
+not `zuspark_error`, so that an error handler never catches it. Reason:
+a test, or a caller muffling it, can name it by class. The server's
+`Config` warnings and DBI's own stay plain warnings.
+
 A failed call carries `google.rpc.Status` in the
 `grpc-status-details-bin` trailer, which `zuproto` decodes from the
 shipped `status.proto` and `error_details.proto`. Spark's

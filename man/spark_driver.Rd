@@ -35,7 +35,8 @@ leaves it open. \code{dbDisconnect()} closes it too, with a warning, and a
 result is invalid once its session is released.
 
 \code{dbWriteTable()}, \code{dbAppendTable()} and \code{copy_to()} send the rows as SQL
-literals, which suits small tables: they warn above
+literals, which suits small tables: they warn, with a
+\code{zuspark_write_warning}, above
 \code{getOption("zuspark.write_warn_rows", 10000)} rows. A temporary table is
 a temporary view of the session. Spark has no transactions, so
 \code{dbBegin()} is an error, and it does not report rows affected, so

@@ -594,3 +594,27 @@ test_that("the driver's client.version is the protocol's Spark version as the co
   # The client type the server logs says the same.
   expect_match(client_type("x"), paste0(" spark/", version, " "), fixed = TRUE)
 })
+
+test_that("writing warns above zuspark.write_warn_rows rows, straddled at the option and the default (#122)", {
+  skip_if_not_installed("DBI")
+  warns <- function(n) {
+    w <- NULL
+    withCallingHandlers(
+      dbi_write_value(data.frame(x = seq_len(n)), FALSE),
+      warning = function(cnd) {
+        w <<- cnd
+        invokeRestart("muffleWarning")
+      }
+    )
+    w
+  }
+  check <- function(limit) {
+    expect_null(warns(limit - 1L), label = paste(limit - 1L))
+    expect_null(warns(limit), label = paste(limit))
+    w <- warns(limit + 1L)
+    expect_s3_class(w, c("zuspark_write_warning", "zuspark_warning", "warning", "condition"), exact = TRUE)
+    expect_identical(w$rows, limit + 1L)
+  }
+  withr::with_options(list(zuspark.write_warn_rows = 3), check(3L))
+  withr::with_options(list(zuspark.write_warn_rows = NULL), check(10000L))
+})

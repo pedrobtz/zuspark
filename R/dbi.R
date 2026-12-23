@@ -32,7 +32,8 @@
 #' result is invalid once its session is released.
 #'
 #' `dbWriteTable()`, `dbAppendTable()` and `copy_to()` send the rows as SQL
-#' literals, which suits small tables: they warn above
+#' literals, which suits small tables: they warn, with a
+#' `zuspark_write_warning`, above
 #' `getOption("zuspark.write_warn_rows", 10000)` rows. A temporary table is
 #' a temporary view of the session. Spark has no transactions, so
 #' `dbBegin()` is an error, and it does not report rows affected, so
@@ -269,9 +270,10 @@ dbi_write_value <- function(value, row.names) {
   write_column_types(value)
   limit <- getOption("zuspark.write_warn_rows", 10000)
   if (nrow(value) > limit) {
-    warning(
+    zuspark_warn(
+      "zuspark_write_warning",
       sprintf("Writing %d rows as SQL literals is slow; zuspark is meant for small tables here.", nrow(value)),
-      call. = FALSE
+      rows = nrow(value)
     )
   }
   value
