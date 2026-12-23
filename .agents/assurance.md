@@ -98,7 +98,7 @@ One row per limit the package enforces. "Straddled by" is the test of
 <!-- markdownlint-disable MD013 -->
 | Limit | Unit | Straddled by |
 | ----- | ---- | ------------ |
-| inline release every 16 responses (`release_every`) | responses | gap #115 |
+| inline release every 16 responses (`release_every`) | responses | test-execute.R: the inline release straddles 16 and 32 responses (#115) |
 | no progress across three reattaches | consecutive reattaches without a new response | gap #116 |
 | `user_agent` at most 2048 characters once percent-encoded | encoded characters | test-session.R: the user agent may have 2048 characters once quoted as PySpark quotes it (#117) |
 | server at least Spark 3.5.0 | version | gap #118 |

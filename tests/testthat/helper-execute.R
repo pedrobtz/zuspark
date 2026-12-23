@@ -33,6 +33,23 @@ batch_copies <- function(n, offsets = TRUE) {
   c(recorded[seq_len(first - 1L)], copies, recorded[!is_batch & seq_along(recorded) > first])
 }
 
+# A result of exactly `k` responses before ResultComplete, each a copy of
+# the query's first batch with its own response id and running offset.
+# Returns the encoded messages, ResultComplete last, and the ids.
+complete_after <- function(k) {
+  decoded <- query_responses()
+  batch <- decoded[[which_response(query_messages(), "arrow_batch")]]
+  ids <- sprintf("r%03d", seq_len(k))
+  copies <- lapply(seq_len(k), function(i) {
+    b <- batch
+    b$arrow_batch$start_offset <- b$arrow_batch$row_count * (i - 1L)
+    b$response_id <- ids[[i]]
+    encode_response(b, "ExecutePlan")
+  })
+  complete <- query_messages()[which_response(query_messages(), "result_complete")]
+  list(messages = c(copies, complete), ids = ids)
+}
+
 # Replaces the connection's transport with a scripted server for the
 # query's execution. `streams` answers the ExecutePlan and ReattachExecute
 # calls in order: each element is a list of messages (raw vectors, or

@@ -459,3 +459,39 @@ test_that("a release that fails in any way but the session's keeps the result (#
     close_connection(con)
   }
 })
+
+test_that("the inline release straddles 16 and 32 responses (#115)", {
+  # One release_until after every 16th response, naming it, and none for
+  # ResultComplete as the 16th or 32nd; then one release-all.
+  for (k in c(15L, 16L, 17L, 31L, 32L, 33L)) {
+    result <- complete_after(k)
+    local_replay("sql-query")
+    con <- replay_connect("sql-query")
+    q <- spark_sql(con, query_sql())
+    srv <- script_execution(con, list(result$messages))
+    df <- spark_collect(q)
+    expect_identical(nrow(df), k, label = sprintf("%d responses", k))
+    at <- release_every * seq_len(k %/% release_every)
+    expect_identical(
+      sent_releases(srv),
+      c(sprintf("until %s", result$ids[at]), "all"),
+      label = sprintf("%d responses", k)
+    )
+    close_connection(con)
+  }
+
+  # The count runs on across a reattach: 10 responses, a cut, then 7.
+  result <- complete_after(17L)
+  local_replay("sql-query")
+  con <- replay_connect("sql-query")
+  q <- spark_sql(con, query_sql())
+  srv <- script_execution(con, list(
+    c(result$messages[1:10], list(grpc_transport_condition())),
+    result$messages[-(1:10)]
+  ))
+  expect_identical(nrow(spark_collect(q)), 17L)
+  expect_identical(srv$methods, c("ExecutePlan", "ReattachExecute", "ReleaseExecute", "ReleaseExecute"))
+  expect_identical(srv$requests[[2]]$last_response_id, result$ids[[10]])
+  expect_identical(sent_releases(srv), c(paste("until", result$ids[[16]]), "all"))
+  close_connection(con)
+})
