@@ -146,8 +146,9 @@ See `.agents/design.md` for the why; this is the where.
 - [R/databricks.R](R/databricks.R): `spark_connect_databricks()`, the
   connection string and compute header Databricks needs.
 - [R/url.R](R/url.R) parses `sc://` strings; [R/session.R](R/session.R)
-  holds the connection, an environment of class `zuspark_connection`, so
-  the server-side id and the released flag are shared by every copy;
+  holds the connection, an environment of class `zuspark_connection`; the
+  `channels` registry holds, by key, what every copy of it in the process
+  shares: the channel, the process that connected and the released flag;
   [R/config.R](R/config.R) is `spark_config()`.
 - [R/conditions.R](R/conditions.R): `zuspark_abort()` raises every
   `zuspark_error`, base R conditions only.
@@ -224,13 +225,17 @@ only Ubuntu runners have Docker.
 - [helper-live.R](tests/testthat/helper-live.R): `test-live-*.R` run only
   with `ZUSPARK_TEST_REMOTE` set, and the reattach test only with
   `ZUSPARK_TEST_REMOTE_CUT`, a server that cuts streams (see Commands);
-  `tools/ci-live-tests.R` runs them in `live.yaml` and fails if one
-  skips.
+  the restart test only with `ZUSPARK_TEST_RESTART`, a shell command
+  that restarts the first server (`docker restart spark` in
+  `live.yaml`); `tools/ci-live-tests.R` runs them in `live.yaml` and
+  fails if one skips.
 - [test-hostile.R](tests/testthat/test-hostile.R) replays `sql-query`
   with one response truncated, flipped or given oversized counts; a
   malformed message must be a `zuspark_protocol_error`, and any damage
-  must end in a result or a `zuspark_error`. It takes about five seconds. The fixture suite takes about ten seconds; the live
-  `range(10^8)` reattach test about a minute.
+  must end in a result or a `zuspark_error`. It takes about five
+  seconds. The fixture suite, DBItest's offline cases included, takes
+  about twenty seconds; the live `range(10^8)` reattach test about a
+  minute.
 
 A gap found in `zugrpc` while testing is filed there as a zugrpc issue,
 not worked around here. Add the helpers and

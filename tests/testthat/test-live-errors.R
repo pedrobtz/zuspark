@@ -10,6 +10,14 @@ test_that("live: a typo gives Spark's class, SQLSTATE and parameters", {
   expect_contains(err$classes, "org.apache.spark.sql.AnalysisException")
 })
 
+test_that("live: an error without parameters has none (#130)", {
+  con <- local_live_connection()
+  err <- tryCatch(spark_sql(con, "SELECT sum(sum(id)) FROM range(3)"), error = identity)
+  expect_s3_class(err, "zuspark_sql_error")
+  expect_identical(err$error_class, "NESTED_AGGREGATE_FUNCTION")
+  expect_identical(err$message_parameters, character())
+})
+
 test_that("live: a missing table, and its details", {
   con <- local_live_connection()
   err <- tryCatch(spark_collect(spark_sql(con, "SELECT * FROM no_such_table")), error = identity)

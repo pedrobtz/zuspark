@@ -23,7 +23,8 @@ form, so that passing them back restores the session:
 One function for the session's Spark SQL configuration, through Spark
 Connect's \code{Config} call. With no arguments it returns every setting.
 Unnamed strings name settings to read. Named arguments set settings, and
-a named \code{NULL} or \code{NA} unsets one, returning to the server's default.
+a named \code{NULL} or \code{NA} unsets one, returning to the server's default;
+\code{NaN} is not \code{NA} here, and is refused.
 The server's warnings, such as for a deprecated setting, become R
 warnings.
 }

@@ -377,7 +377,12 @@ both and is `arrow_to_r(spark_fetch(x), to, lossy)` (D6).
 `spark_execute()` returns the number of rows the statement produced,
 invisibly; a query's metrics, observed metrics, row count, reattaches
 and skipped responses of its last run are kept on the `zuspark_query`,
-which is an environment for that reason. A command answers with a
+which is an environment for that reason. *2026-12-23 (#145):* the last
+run is the last one that completed. A run forgets the one before it as
+it starts, so a run that fails, by a server error, an interrupt or a
+protocol error, leaves the query as if never run, rather than with an
+older run's figures; a conversion error after a completed run keeps it,
+because `dbFetch()`'s retry of an empty result reads its row count. A command answers with a
 `local_relation` whose `data` is one IPC stream, a schema-only one when
 the command has no output; an empty query result is one batch of zero
 rows that still carries the schema (both checked on 4.2.1).
@@ -385,8 +390,9 @@ rows that still carries the schema (both checked on 4.2.1).
 *Decided 2026-11-05 (Stage 1):* `spark_config(con)` returns every
 setting as a named character vector; unnamed strings read those
 settings (`NA` for one without a value); `name = value` sets, a named
-`NULL` or `NA` unsets, and returns the previous values invisibly, so
-that passing them back restores the session, as with `options()`.
+`NULL` or `NA` unsets (*2026-12-23, #144:* only those; `NaN` and
+`list(NA)` are refused as values), and returns the previous values
+invisibly, so that passing them back restores the session, as with `options()`.
 Mixing reads and sets in one call is an error. The server's `warnings`
 become R warnings. `spark_version()` is the string the server reported
 at connect, such as `"4.2.1"`, cached on the connection.
@@ -436,7 +442,13 @@ sc://host:port/;param1=value;param2=value
   defaults to `SPARK_USER`, then `USER`, then (on Windows, which sets
   neither) `Sys.info()[["user"]]`; `session_id` to a fresh version 4
   UUID from `zuid`; the user agent to `SPARK_CONNECT_USER_AGENT`, as in
-  PySpark, then `zuspark`.
+  PySpark, then `zuspark`. *2026-12-23 (#144):* an empty
+  `SPARK_CONNECT_USER_AGENT` is unset, as an empty `SPARK_USER` is, and an
+  empty (or blank) `user_id` or `user_agent` in the string is a
+  `zuspark_url_error`, as the arguments refuse `""`, even when an argument
+  overrides it. PySpark takes `;user_id=` and sends an empty user id; the
+  difference is listed in the #110 corpus test. Reason: one check for a
+  value, whichever route gives it.
 
 `spark_connect()` takes the string, `...` as named parameters appended
 to it, and `headers` for names that are not valid in a URL. A malformed
@@ -447,14 +459,48 @@ quotes the string as given. *2026-11-06 (#25, the maintainer's
 decision):* no message quotes a credential: the missing-host message
 quotes the string with `token` redacted, and the key-value message
 quotes only the parameter's key. A malformed port, which Python reports as a
-`ValueError`, is a fifth `zuspark_url_error` (part `port`). *2026-11-06
+`ValueError`, is a fifth `zuspark_url_error` (part `port`). *2026-12-23 (#119):* so is port 0, which
+Python's parser takes and zugrpc refuses. *2026-12-23 (#110):* the
+parser is compared with PySpark's DefaultChannelBuilder 4.2.1 on a
+recorded corpus (`tools/pyspark-urls.py`), which found two drifts, now
+fixed as Python has them: parameters follow the first `;` after the
+path's last `/`, so `/;token=a/b` is a path, not a token; and text
+after an IPv6 address's `]` that is not a port is refused. The
+differences that remain are zuspark's refusals above, listed in the
+test with their reasons, and the gRPC keys, which PySpark 4.2.1 still
+sends as headers. *2026-11-06
 (#31):* a value with an invalid percent-escape, or `%00`, is a
 `zuspark_url_error` (part `parameter`) rather than the changed value
 `utils::URLdecode()` returns, and an empty `token=` is one too (part
 `token`), since either would still send an `authorization` header. *2026-11-07 (#36):* a printed string (the
 connection, a query) drops user information before the host and shows
 `<redacted>` for `token` and for every parameter sent as a header; the
-other reserved parameters stay readable.
+other reserved parameters stay readable. *2026-12-23 (#128):* `...` goes
+before a `?` or `#` in the string, which the parser drops, so a token
+given there is never lost with it; a name in `...` with `;`, `=`, `/`,
+`?` or `#` is refused, since names are written as given. *2026-12-23
+(#129):* a parameter is a pair only with exactly one `=`, as PySpark's
+`split("=")` has it, so a value holding `=` must be written `%3D`
+(`...` does that); an empty piece, such as after a trailing `;`, is
+refused as PySpark refuses it, and an empty name is refused too, which
+PySpark keeps, because no header can have one. *2026-12-23 (#103):* what zugrpc
+would refuse is refused first, as a `zuspark_url_error` naming the part:
+`grpc_max_message_size` is a whole number of bytes from 1 to 2^32 - 1,
+the keepalive times whole milliseconds from 1 to 2^31 - 1, checked even
+with `grpc_keepalive_enabled=false`, because a malformed part of the
+string is an error whatever else it says; the token is printable ASCII
+with no space at either end; the host a name of letters, digits, `.`,
+`_` and `-`, or an IPv6 address in brackets without a zone id (Python's
+parser takes any text there); and a header name letters, digits, `_`,
+`.` or `-`, given once in any case, neither a `-bin` name nor one gRPC or
+HTTP/2 reserves, with a printable ASCII value. *2026-12-23 (#133):* text is
+sent as UTF-8 in any locale: a string marked latin1 is converted, a
+percent-escape must decode to UTF-8 (Python's `unquote()` would put
+U+FFFD in its place; zuspark refuses it, part `parameter`), and native
+bytes the locale can't read, such as non-ASCII in the C locale, are
+refused as a `zuspark_error` rather than escaped as `<e9>`; zuproto's
+encoder error, for whatever text still reaches it, becomes a
+`zuspark_error` with zuproto's condition as `parent`.
 
 ### 7.2 Sessions
 
@@ -480,7 +526,13 @@ released connection.
 the credential and the session, and one `AnalyzePlan.SparkVersion`. A
 server older than 3.5.0 is refused with `zuspark_version_error` (D7): it
 lacks `Interrupt`, reattachable execution and `ReleaseExecute`, and its
-`SqlCommand` has no `input` field (§7.3). A 3.5 server works with two
+`SqlCommand` has no `input` field (§7.3). *Decided 2026-12-23 (#144
+and #118):* the version is its leading `major.minor.patch`, a missing
+patch read as 0: `3.5.0-SNAPSHOT`, `3.5.0.dev0` and `4.0.0.` are 3.5.0 and
+4.0.0, and `4.0` is 4.0.0; text with no leading `major.minor`, the empty
+string included, is an unknown version and refused. Reason:
+`numeric_version()` over the whole text read `3.5.0.dev0` as older than
+3.5.0 and `4.0.0.` as unknown. A 3.5 server works with two
 RPCs missing: `ReleaseSession` and `FetchErrorDetails` return
 `UNIMPLEMENTED`, which `spark_disconnect()` and the error path treat as
 "not available", not as failure.
@@ -497,6 +549,47 @@ errors keep the connection, and are saved or sent between processes by
 callr, future, mirai or targets; with the channel on the connection the
 token went with them. A connection unserialised in another R session has
 no channel there, and every call on it is a `zuspark_session_error`.
+
+*2026-12-23 (#138, #141):* each registry entry is the state every copy
+of a connection in one R process shares: the channel, the process id
+that connected, whether the session was released, and the copies that
+hold it. A copy that `unserialize()` made in the same session holds the
+state from its first use; the last holder to be collected releases the
+session, best effort, and closes the channel. R runs no code when it
+makes a copy, so a copy not yet used when every holder is gone finds the
+session released. Reason: two copies with flags of their own each
+closed the other's channel, and the only alternative to counting copies
+by use, never releasing on collection, would leave a dropped
+connection's session open until R exits (#113). A process forked from
+the one that connected may use the connection, through the HTTP/2
+connection zugrpc's fork guard gives it, but never releases the
+session: its finaliser does nothing, and `spark_disconnect()` there
+closes only its own view and returns `TRUE`. Reason: the session is the
+parent's, and a child's garbage collection released it under the
+parent (the issue's recommendation, as zugrpc's channel guards its own
+socket).
+
+*2026-12-23 (#113):* a connect ended early, by an error or by an R
+interrupt, closes and forgets its channel, and releases the session
+only when Config answered, since Config made it; an interrupt during
+that release ends the release only, and the condition that ended the
+connect is raised. Reason: an interrupt landing in R code between two
+calls left the channel, with its credentials, in the registry until a
+later `gc()`, and one during the release replaced the connect's error.
+
+*2026-12-23 (#155):* a server that no longer holds the session answers
+`INVALID_HANDLE.SESSION_CHANGED` (after a restart, for any id seen
+before it), `SESSION_CLOSED` or `SESSION_NOT_FOUND`. These are a
+`zuspark_session_error`, not a `zuspark_sql_error`, on every path,
+with Spark's fields kept: they are the event the client's own id check
+reports, and one class lets a caller reconnect on either. Reason: the
+same lost session was a `zuspark_sql_error` from the server's check and
+a `zuspark_session_error` from the client's, so a caller had to handle
+both.
+`spark_disconnect()` returns `TRUE` when the server has lost the
+session too: the session is over either way, and whether the server can
+tell depends on whether a call since the restart made a fresh session
+for the id.
 
 ### 7.3 Executing SQL: the two-step protocol
 
@@ -526,6 +619,14 @@ one `SqlCommandResult`, in one of two forms:
    the `zuspark_query`'s plan. `spark_collect()` then sends a second
    `ExecutePlan` with `Plan{root = <that relation>}` and reads
    `ArrowBatch` responses until `ResultComplete`.
+
+*Decided 2026-12-23 (#154):* those two forms are all `spark_sql()`
+accepts. A `SqlCommandResult` whose relation is empty, or of any other
+kind, the cached kinds included, is a `zuspark_protocol_error` rather
+than a `zuspark_query` that fails only when collected. Read at `v4.2.1`,
+`handleSqlCommand` sets `local_relation` or echoes the input relation,
+which zuspark always sends as `sql`; a cached kind is accepted once a
+server is seen sending one and its plan is run live.
 
 This is PySpark's behaviour (`session.py`: `execute_command()`, then
 `DataFrame(CachedRelation(sql_command_result))`), so a `zuspark_query`
@@ -557,18 +658,52 @@ retried in v0.1.0 (D8). *2026-11-06 (#27):* the release after
 `ResultComplete` is best-effort, as the release on abandonment already
 was: a statement whose result is complete has run, and a failed release
 reported as its error would invite running it twice.
+*2026-12-23 (#134):* best effort means any `zuspark_error` the release
+raises, Spark's own error and an answer that does not decode included,
+since real Spark answers some releases with ErrorInfo
+(`OPERATION_STATUS_MISMATCH`); the inline releases follow the same rule.
+Two still propagate: a `zuspark_session_error`, because the server lost
+the session, and a `zuspark_interrupt_error`, because an interrupt is the
+user's, not the release's.
 
 *Decided 2026-11-05 (Stage 2):* `k` is 16. A cut stream reattaches;
 three reattaches in a row that bring no new response are a
 `zuspark_protocol_error`, so a server that keeps ending streams cannot
-loop forever. A transport failure (`zugrpc_error_transport`) mid-stream
-counts as a cut; any other status ends the execution. Measured against
+loop forever (amended 2026-12-23, below). A transport failure
+(`zugrpc_error_transport`) mid-stream counts as a cut; any other status
+ends the execution. Measured against
 Spark 4.2.1 with `senderMaxStreamDuration=1s` and
 `senderMaxStreamSize=1m`: `range(10^8)` reattached 787 times and arrived
 whole in 65 s. The server buffers a result until the client releases
 it, and produces faster than a client reads, so that run needs a driver
 heap above Spark's default 1 GiB (3 GiB in `live.yaml`); PySpark meets
 the same limit.
+
+*Decided 2026-12-23 (#149, #136):* a stream that ends cleanly without
+`ResultComplete` and without a new response is not a stall. Spark ends
+every stream after `senderMaxStreamDuration` whether or not it has
+anything to send, so while a statement works without progress reports
+(`spark.connect.progress.reportInterval = -1`, which a session may set,
+or any Spark 3.5, which sends none) an empty, clean stream is its normal
+answer. Counting those failed a 6-second `INSERT` after 3 s on the
+cutting server, and the release-all that followed cancelled it (#149).
+PySpark 4.2.1 has no such limit: `reattach.py`'s `_has_next()`
+reattaches on a clean end in a bare `while not has_next:` loop, and only
+exceptions go to its retry policy. So only a reattach whose stream is
+cut (`zugrpc_error_transport`) before a new response counts as a stall;
+three in a row are the `zuspark_protocol_error`, and a reattach that
+brings a new response or ends cleanly ends the row. The count starts at
+the first reattach, since the ExecutePlan stream is not one (#136), and a
+re-sent ExecutePlan after `OPERATION_NOT_FOUND` counts as the reattach it
+replaces. A statement that never ends is stopped by an R interrupt,
+which reaches the server as `InterruptRequest` (§7.9).
+
+*Decided 2026-12-23 (#152):* a response whose `response_id` was already
+consumed is skipped, not refused: it is not new (so it is no progress
+either), and its rows are already delivered. Spark 3.5 sends no
+`start_offset` that would catch it, and on Spark 4 the offset check
+refused the whole result for a repeat it could simply drop. PySpark
+4.2.1 does neither; it sends `last_response_id` and trusts the server.
 
 *Found by zugrpc's tests against Spark 4.2.1, 2026-11-05:* Spark sends
 `ResultComplete` only when the request sets reattachable execution in
@@ -586,10 +721,24 @@ a list of IPC streams as one (pedrobtz/zuarrow#90). Every batch repeats
 the schema, and zuarrow checks each against the first; a mismatch is
 its `zuarrow_format_error`, which `zuspark` rethrows as a
 `zuspark_protocol_error`. So is a `row_count` that disagrees with
-the decoded rows or a `start_offset` that is not the running total. A
+the decoded rows or a `start_offset` that is not the running total.
+*2026-12-23 (#153):* the `row_count` is checked per batch, on every path
+(`spark_collect()`, `spark_fetch()`, `spark_execute()`), against the rows
+zuarrow counts from the batch's record batch headers with no column
+decoded (`columns = integer()`, about 60 µs a batch); a total checked at
+the end let counts that were wrong per batch but right in sum through. A
 `response_type` the client does not know is skipped and counted, so a
 newer server's extra messages do not break a result. `metrics` and
 `observed_metrics` are kept on the query object for `summary()`.
+
+*2026-12-23 (#148):* each `ArrowBatch.data`, and a command's
+`local_relation.data` (§7.3), must be exactly one IPC stream. zuarrow
+stops at the first end-of-stream marker and ignores what follows, so
+zuspark walks the framing (continuation marker, metadata length, the
+`Message` table's `bodyLength`) to find that marker, about 25 µs a
+stream, and bytes after it, a second stream for one, are a
+`zuspark_protocol_error`. Framing the walk cannot parse is left to
+zuarrow to report. Reason: a second stream was dropped without a word.
 
 ### 7.6 The DuckDB hand-off
 
@@ -725,10 +874,47 @@ through `zugrpc`, which is `zuhttp` sending `RST_STREAM`, and then sends
 `InterruptRequest{interrupt_type: INTERRUPT_TYPE_OPERATION_ID,
 operation_id}`, so the server stops the job rather than only the
 transfer; the response's `interrupted_ids` is reported.
+*2026-12-23 (#137):* "while a stream is being read" is every step of a
+running execution: opening the ExecutePlan, a reattach or a re-sent
+ExecutePlan, the reattach's own first read, every later read, and the
+inline releases. The release after `ResultComplete` is not one: the
+statement has run, so an interrupt there is raised without an
+`InterruptRequest`.
 `spark_interrupt(con)` with no query sends `INTERRUPT_TYPE_ALL`.
 `deadline` is the per-call gRPC deadline, sent as `grpc-timeout`; a
 streaming call's deadline covers the whole stream, so the default is
 none, and `Config`, `AnalyzePlan` and `Interrupt` get thirty seconds.
+*Decided 2026-12-23 (#139):* `deadline` is a number of seconds only, the
+budget of each call counted afresh; a `POSIXct` is refused as a
+`zuspark_url_error`, part `deadline`. Reason: zugrpc reads a `POSIXct` as
+an instant, so stored on the connection it ended every call after it,
+the releases and `ReleaseSession` included, and the session leaked. The
+best-effort calls, every `ReleaseExecute` and the finaliser's and an
+abandoned connect's `ReleaseSession`, take `min(deadline, 5)` seconds,
+as the finaliser did; `spark_disconnect()`'s `ReleaseSession` keeps the
+connection's own, since its failure is raised to the caller who chose
+that budget. *Decided 2026-12-23 (#120):* any positive, finite number is
+sent as given, however small; zuspark adopts no floor of its own. zugrpc
+sends at least `1n` as `grpc-timeout`, and a call it cannot finish in
+time is its `DEADLINE_EXCEEDED`, a `zuspark_rpc_error`. Reason: one rule,
+zugrpc's, for what a sub-millisecond budget does.
+*2026-12-23 (#147):* the `Interrupt` sent after an R interrupt, and the
+release-all after it, are cleanup too: each takes `min(deadline, 5)`
+seconds, so Ctrl-C against a server that stopped answering returns in
+about ten seconds rather than twice the connection's budget.
+`spark_interrupt()` is the user's own call and keeps `deadline`.
+*Decided 2026-12-23 (#157, with #139):* no verb takes a `deadline` in
+0.1.0, and a query's streams have none: on a stream it would bound the
+whole result rather than one wait, until zuhttp#173 gives zugrpc a
+per-read timeout. An R interrupt, or `spark_interrupt()`, is what ends a
+query. `spark_stream()`'s `deadline`, which no caller set, is gone, and
+`interrupt_rpc()`'s is now set (#147). A query's run figures, `metrics`,
+`observed_metrics`, `skipped` and `reattaches`, stay internal fields of
+the `zuspark_query`, with no exported accessor until `summary()` is
+designed (§16); `execute_plan()` returns only those, not the
+`operation_id`, `responses` and `schema` no caller read. Reason: the
+smallest change that leaves no parameter nothing sets, and no API added
+before its shape is decided.
 
 *From zugrpc, 2026-11-05:* a deadline is seconds or a `POSIXct`. On a
 stream it is checked before each read, so a server that stalls
@@ -751,11 +937,18 @@ Every condition inherits from `zuspark_error`; tests assert on class.
 | `zuspark_version_error` | a server below 3.5.0 (D7) |
 | `zuspark_rpc_error` | a non-OK gRPC status with no Spark `ErrorInfo` |
 | `zuspark_sql_error` | a Spark error: `ErrorInfo` present; carries class, SQLSTATE, parameters |
-| `zuspark_session_error` | a server-side session id that changed, or a released session used |
+| `zuspark_session_error` | a server-side session id that changed, a session the server no longer holds (`INVALID_HANDLE.SESSION_*`, §7.2), or a released session used |
 | `zuspark_protocol_error` | a response that contradicts the protocol (§7.5) |
 | `zuspark_interrupt_error` | the query was interrupted; carries `interrupted_ids` |
 
 <!-- markdownlint-enable MD013 -->
+
+*2026-12-23 (#122):* the warning zuspark raises of its own, a DBI write
+of more than `zuspark.write_warn_rows` rows as SQL literals, is a
+`zuspark_write_warning` carrying `rows`; it inherits `zuspark_warning`,
+not `zuspark_error`, so that an error handler never catches it. Reason:
+a test, or a caller muffling it, can name it by class. The server's
+`Config` warnings and DBI's own stay plain warnings.
 
 A failed call carries `google.rpc.Status` in the
 `grpc-status-details-bin` trailer, which `zuproto` decodes from the
@@ -810,6 +1003,16 @@ missing table, tested against Spark 4.2.1, is status `INTERNAL` with
 the inputs §8's classes are built from; `errorId` is what
 `spark_error_details()` sends.
 
+*2026-12-23 (#148):* Spark's `ErrorInfo` is the first detail named
+`ErrorInfo` with domain `org.apache.spark`, wherever it is among the
+details. A status of any other shape (details that are not a list,
+metadata whose values are not single strings) still converts, to a
+`zuspark_rpc_error` without Spark's `ErrorInfo` and with `NA` for a
+field that is not a string. A `root_error_idx` or `cause_idx` outside
+the errors `FetchErrorDetails` sent is a `zuspark_protocol_error`.
+Reason: the status is the server's, and a conversion that failed hid
+the error it carried.
+
 ## 9. Testing
 
 `testthat` 3e, one file per section of §7.
@@ -852,6 +1055,21 @@ the inputs §8's classes are built from; `errorId` is what
   recorded responses give `zuspark_protocol_error`, never a crash; the
   decoders are `zuproto`'s and `zuarrow`'s, both fuzzed already.
 - **From the family** (R3): `test-abi.R` asserts there is no `src/`.
+- **DBItest.** *Decided 2026-12-23 (#111):* DBItest runs in the suite,
+  and in R CMD check, through a fake server that answers any call in
+  any order (`helper-fake-spark.R`), because the lifecycle cases (stale
+  results, closed and invalid connections, clearing twice) need no SQL
+  evaluated and must not wait on a live job. The cases only Spark can
+  answer (types, quoting round trips, tables) are to run live, with
+  `zuspark.lossy = "allow"` since Spark reads `1.5` as a DECIMAL; their
+  first live run failed 40 cases, and the live test waits on #167. The
+  Arrow suite is not run: DBI's Arrow methods are DBI's defaults over
+  `dbSendQuery()`, and zuspark's Arrow route is `spark_fetch()` (D6).
+  Each skipped case has its reason in `helper-dbitest.R`, from D5, D10
+  and the time types, and is held to not passing; #89's review did not
+  record its list, so this one is new. The run found that `dbFetch(n =
+  NA)` was refused and `dbGetInfo()` had no `host` or `port`; both are
+  fixed rather than skipped, because DBI requires them.
 
 ## 10. Performance targets
 
@@ -937,6 +1155,43 @@ any of them.
   retried with `lossy = "allow"`, so that dbplyr can read a table's
   columns (`WHERE 0 = 1`) when it has `DECIMAL`s. Checked by a critical
   review with DBItest against Spark 4.2.1 before merging.
+  *Decided 2026-12-23 (#124):* a `$` in a string literal is written as
+  `\u0024` and an identifier containing `${` is refused, because Spark
+  substitutes `${…}` in the statement's text before parsing it
+  (`spark.sql.variable.substitute`, on by default) and identifiers take no
+  escapes.
+  *Decided 2026-12-23 (#125):* the one exception to "no SQL translation
+  of its own": dbplyr's Spark SQL dialect is wrapped so that its string
+  literals and identifiers are `dbQuoteString()`'s and
+  `dbQuoteIdentifier()`'s, because a literal written by one route and read
+  by the other must mean the same value.
+  *Decided 2026-12-23 (#126):* an `integer64` is written as the decimal
+  text of its 64 bits, read by zuspark itself, not through bit64's
+  methods (the issue's other options: call bit64 when installed, or refuse
+  without it), because loading bit64 from zuspark would change how zuarrow
+  converts every later `BIGINT`, and bit64 is not a dependency; its NA is
+  the bit pattern of -2^63, as in bit64.
+  *Decided 2026-12-23 (#143):* a double is written with a `D` suffix
+  (`-0D`, `0.10000000000000001D`), the issue's choice over an exponent,
+  because Spark reads a literal with neither as an integer or a DECIMAL,
+  losing the sign of -0; a double cast to a DECIMAL `field.types` is
+  written as the shortest plain digits (15 to 17 significant) that read
+  back as it, so that 0.1 is stored as 0.1, not 0.10000000000000001.
+  *Decided 2026-12-23 (#140, #146):* one DBI result is open per
+  connection, marked by a ticket (a flag the result holds too) in the
+  connection's registry state, never on the connection, because the
+  connection is saved with every query and error of it and would carry
+  the result's rows; a result drops its rows once all are fetched or it
+  is cleared. A `dbSendQuery()` or `dbSendStatement()` closes the open
+  result, with a warning, only once its own statement has run, because
+  a statement that fails, or a closed connection, should leave it as it
+  was. `dbDisconnect()` closes it with a warning, as DBItest asks, and
+  a result of a released session is invalid however it was released.
+  `dbGetQuery()` goes through `dbSendQuery()`, so it closes one too;
+  `dbExecute()`, the catalogue calls (`dbListTables()`,
+  `dbExistsTable()`, `dbListFields()`) and the `spark_*()` verbs make no
+  result and leave an open one open, because the rule emulates DBI's and
+  Spark Connect has no cursor they could disturb.
 - **D6 (C).** Results are `zuarrow` handles first and data frames
   second; `spark_collect()` is `arrow_to_r()` over `spark_fetch()`.
 - **D7 (C).** Server floor 3.5.0. Spark 3.4 lacks `Interrupt` and

@@ -29,10 +29,10 @@ response_header_fields <- c(
 )
 
 # Runs `plan` and calls `on_response(response)` for each response that
-# carries an `arrow_batch` or a `sql_command_result`; the schema, metrics
-# and progress responses are kept on the returned list instead. Returns a list of `operation_id`,
-# `responses` (how many), `reattaches`, `skipped` (responses of unknown
-# types), `schema`, `metrics` and `observed_metrics`.
+# carries an `arrow_batch` or a `sql_command_result`, and
+# `on_operation(op)` with the operation id before it starts. Returns what
+# fetch_batches() keeps on the query: `reattaches`, `skipped` (responses
+# of unknown types), `metrics` and `observed_metrics` (#157).
 execute_plan <- function(
   con,
   plan,
@@ -44,12 +44,14 @@ execute_plan <- function(
   on_operation(op)
   run <- new.env(parent = emptyenv())
   run$last_response_id <- NULL
+  # The ids of the responses consumed, so that one sent again after a
+  # reattach is not consumed twice (#152).
+  run$consumed <- new.env(hash = TRUE, parent = emptyenv())
   run$unreleased <- 0L
   run$responses <- 0L
   run$reattaches <- 0L
   run$skipped <- 0L
   run$complete <- FALSE
-  run$schema <- NULL
   run$metrics <- NULL
   run$observed_metrics <- list()
 
@@ -76,21 +78,39 @@ execute_plan <- function(
       request_options = list(list(reattach_options = list(reattachable = TRUE)))
     )
   )
-  stream <- open_execute(con, request)
+  stream <- while_running(open_execute(con, request), con, op)
   run$stream <- stream
   stalled <- 0L
   repeat {
     before <- run$responses
     ended <- read_execute_stream(con, op, stream, run, on_response)
     if (run$complete) {
+      # Whatever the stream holds after ResultComplete is not read: not a
+      # late error, nor an interrupt, nor more rows (#135). PySpark's
+      # reattach.py stops there too.
+      try(stream$cancel(), silent = TRUE)
       break
     }
-    # The stream ended, or failed, without ResultComplete: reattach.
-    stalled <- if (run$responses > before) 0L else stalled + 1L
+    # The stream ended, or was cut, without ResultComplete: reattach. A
+    # reattach whose stream is cut before a new response is a stall, and
+    # three in a row end the execution; the ExecutePlan stream is not a
+    # reattach (#136). A stream that ends cleanly with nothing new is how
+    # Spark answers while a statement works without progress reports, so
+    # it is reattached however often it comes, as PySpark does, and ends a
+    # row of stalls (#149).
+    cut <- inherits(ended, "condition")
+    stalled <- if (run$reattaches > 0L && cut && run$responses == before) {
+      stalled + 1L
+    } else {
+      0L
+    }
     if (stalled > 2L) {
       zuspark_abort(
         "zuspark_protocol_error",
-        sprintf("Operation %s made no progress across three reattaches.", op),
+        sprintf(
+          "Operation %s made no progress across three reattaches: each stream was cut before a new response.",
+          op
+        ),
         operation_id = op
       )
     }
@@ -104,11 +124,8 @@ execute_plan <- function(
   # ends. Not a retry: the release is sent once.
   release_best_effort(con, op, all = TRUE)
   list(
-    operation_id = op,
-    responses = run$responses,
     reattaches = run$reattaches,
     skipped = run$skipped,
-    schema = run$schema,
     metrics = run$metrics,
     observed_metrics = run$observed_metrics
   )
@@ -129,18 +146,16 @@ open_execute <- function(con, request) {
   )
 }
 
-# Reads `stream` to its end. Returns NULL when it ended cleanly, or the
-# transport condition that cut it; a server status other than OK is raised.
+# Reads `stream` to its end, or to ResultComplete. Returns NULL when it
+# ended cleanly or completed, or the transport condition that cut it; a
+# server status other than OK is raised.
 read_execute_stream <- function(con, op, stream, run, on_response) {
   repeat {
-    response <- tryCatch(
-      stream$next_response(),
-      zugrpc_error_transport = function(e) e,
-      # Ctrl-C while waiting: the call is cancelled and the server told to
-      # stop the job (design §7.9). zugrpc may deliver it as its own
-      # condition or leave R's interrupt as it is.
-      zugrpc_error_interrupt = function(e) interrupt_execution(con, op, stream),
-      interrupt = function(e) interrupt_execution(con, op, stream)
+    response <- while_running(
+      tryCatch(stream$next_response(), zugrpc_error_transport = function(e) e),
+      con,
+      op,
+      stream
     )
     if (inherits(response, "condition")) {
       return(response)
@@ -163,16 +178,21 @@ read_execute_stream <- function(con, op, stream, run, on_response) {
         operation_id = op
       )
     }
-    run$responses <- run$responses + 1L
-    # An empty id, like a missing one, names nothing to resume from.
-    if (nzchar(response$response_id %||% "")) {
-      run$last_response_id <- response$response_id
+    # A response already consumed, sent again after a reattach, is
+    # skipped: it is not new, and its rows are already delivered. Spark
+    # 3.5 sends no start_offset that would catch it (#152). An empty id,
+    # like a missing one, names nothing to skip or resume from.
+    id <- response$response_id %||% ""
+    if (nzchar(id)) {
+      if (exists(id, envir = run$consumed, inherits = FALSE)) {
+        next
+      }
+      assign(id, TRUE, envir = run$consumed)
+      run$last_response_id <- id
     }
+    run$responses <- run$responses + 1L
 
     members <- setdiff(names(response), response_header_fields)
-    if (!is.null(response$schema)) {
-      run$schema <- response$schema
-    }
     if (!is.null(response$metrics)) {
       run$metrics <- response$metrics
     }
@@ -188,18 +208,24 @@ read_execute_stream <- function(con, op, stream, run, on_response) {
     }
     if (!is.null(response$result_complete)) {
       run$complete <- TRUE
+      return(NULL)
     }
 
     run$unreleased <- run$unreleased + 1L
     if (
-      !run$complete &&
-        run$unreleased >= release_every &&
+      run$unreleased >= release_every &&
         !is.null(run$last_response_id)
     ) {
       # Best effort, as the other releases: a read-only query whose release
       # fails still has its rows; the next release, or the last, frees what
-      # this one did not (#32).
-      release_best_effort(con, op, until = run$last_response_id)
+      # this one did not (#32). The execution still runs, so an interrupt
+      # here interrupts it.
+      while_running(
+        release_best_effort(con, op, until = run$last_response_id),
+        con,
+        op,
+        stream
+      )
       run$unreleased <- 0L
     }
   }
@@ -214,21 +240,30 @@ reattach_execute <- function(con, op, run, request) {
   if (!is.null(run$last_response_id)) {
     fields$last_response_id <- run$last_response_id
   }
-  stream <- spark_stream(
+  stream <- while_running(
+    spark_stream(
+      con,
+      "ReattachExecute",
+      fields,
+      "spark.connect.ReattachExecuteRequest",
+      "spark.connect.ExecutePlanResponse"
+    ),
     con,
-    "ReattachExecute",
-    fields,
-    "spark.connect.ReattachExecuteRequest",
-    "spark.connect.ExecutePlanResponse"
+    op
   )
   if (run$responses > 0L) {
     return(stream)
   }
   # Nothing consumed yet: look at the first answer before committing to it.
-  first <- tryCatch(
-    stream$next_response(),
-    zugrpc_error_transport = function(e) e,
-    zugrpc_error_status = function(e) e
+  first <- while_running(
+    tryCatch(
+      stream$next_response(),
+      zugrpc_error_transport = function(e) e,
+      zugrpc_error_status = function(e) e
+    ),
+    con,
+    op,
+    stream
   )
   if (inherits(first, "zugrpc_error_transport")) {
     # A cut like any other: the stream gives the condition back to the
@@ -237,14 +272,26 @@ reattach_execute <- function(con, op, run, request) {
   }
   if (inherits(first, "condition")) {
     if (operation_not_found(first)) {
-      return(open_execute(con, request))
+      return(while_running(open_execute(con, request), con, op))
     }
     stop(first)
   }
   pushed_back(first, stream)
 }
 
-# A stream whose first response has already been read.
+# Evaluates `expr`, a step of a running execution: opening or reading one
+# of its streams, or an inline release. Ctrl-C during it cancels `stream`,
+# if one is open, and asks the server to stop the operation (design §7.9),
+# on every such step (#137). zugrpc may deliver it as its own condition
+# or leave R's interrupt as it is.
+while_running <- function(expr, con, op, stream = NULL) {
+  tryCatch(
+    expr,
+    zugrpc_error_interrupt = function(e) interrupt_execution(con, op, stream),
+    interrupt = function(e) interrupt_execution(con, op, stream)
+  )
+}
+
 # Whether a failed reattach says the server never received the operation.
 # Spark's error class decides; the message is read only when the server
 # sent no ErrorInfo (#34).
@@ -276,12 +323,26 @@ pushed_back <- function(first, stream) {
   )
 }
 
-# A release whose call fails is dropped: the rows it covers are already
-# read. A session error still propagates: the server lost the session.
+# A release that fails is dropped, however it fails (a status, Spark's
+# error, an answer that does not decode): the rows it covers are already
+# read, and the statement ran (#134). A session error still propagates,
+# since the server lost the session, and so does an interrupt, which is
+# the user's and not the release's.
 release_best_effort <- function(con, op, ...) {
-  tryCatch(release_execute(con, op, ...), zuspark_rpc_error = function(e) {
-    invisible()
-  })
+  failure <- tryCatch(
+    {
+      release_execute(con, op, ...)
+      NULL
+    },
+    zuspark_error = function(e) e
+  )
+  # Raised here, outside tryCatch(), whose own handler would catch it.
+  if (
+    inherits(failure, c("zuspark_session_error", "zuspark_interrupt_error"))
+  ) {
+    stop(failure)
+  }
+  invisible()
 }
 
 release_execute <- function(con, op, all = FALSE, until = NULL) {
@@ -296,7 +357,10 @@ release_execute <- function(con, op, all = FALSE, until = NULL) {
     "ReleaseExecute",
     request,
     "spark.connect.ReleaseExecuteRequest",
-    "spark.connect.ReleaseExecuteResponse"
+    "spark.connect.ReleaseExecuteResponse",
+    # Every release is best effort (#134): it must not hold the caller for
+    # the connection's whole budget (#139).
+    deadline = cleanup_deadline(con)
   )
   observe_session(con, response)
   invisible()

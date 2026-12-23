@@ -8,11 +8,16 @@
 # with metadata keys classes (JSON array), errorClass, errorId,
 # messageParameters (JSON object) and sqlState.
 
+lost_session_classes <- paste0(
+  "INVALID_HANDLE.",
+  c("SESSION_CHANGED", "SESSION_CLOSED", "SESSION_NOT_FOUND")
+)
+
 as_zuspark_error <- function(e, con = NULL) {
   if (inherits(e, "zuspark_error") || !inherits(e, "zugrpc_error")) {
     return(e)
   }
-  info <- e$details$details$ErrorInfo
+  info <- spark_error_info(e)
   status <- e$grpc_status %||% NA_character_
   if (inherits(e, "zugrpc_error_interrupt")) {
     # An R interrupt during a call that is not a stream read (a schema, a
@@ -21,12 +26,22 @@ as_zuspark_error <- function(e, con = NULL) {
     cnd_class <- "zuspark_interrupt_error"
     message <- "Interrupted: the call was cancelled."
     fields <- list(interrupted_ids = character(), operation_id = NA_character_)
-  } else if (!is.null(info) && identical(info$domain, "org.apache.spark")) {
-    meta <- info$metadata %||% character()
+  } else if (!is.null(info)) {
+    meta <- info$metadata
+    # Spark's metadata is a map of strings; anything else is NA (#148).
     meta_value <- function(key) {
-      if (key %in% names(meta)) meta[[key]] else NA_character_
+      i <- match(key, names(meta))
+      string_or_na(if (!is.na(i)) meta[[i]])
     }
-    cnd_class <- "zuspark_sql_error"
+    # A server that no longer holds the session, after a restart
+    # (SESSION_CHANGED), a release or an unknown id (SESSION_CLOSED,
+    # SESSION_NOT_FOUND), is the event zuspark's own id check reports:
+    # one class for both, with Spark's fields kept (#155).
+    cnd_class <- if (meta_value("errorClass") %in% lost_session_classes) {
+      "zuspark_session_error"
+    } else {
+      "zuspark_sql_error"
+    }
     message <- trimws(
       e$grpc_message %||% e$details$message %||% conditionMessage(e)
     )
@@ -36,7 +51,7 @@ as_zuspark_error <- function(e, con = NULL) {
       message_parameters = parse_json_strings(meta_value("messageParameters")),
       classes = parse_json_strings(meta_value("classes")),
       error_id = meta_value("errorId"),
-      reason = info$reason %||% NA_character_
+      reason = string_or_na(info$reason)
     )
   } else {
     cnd_class <- "zuspark_rpc_error"
@@ -60,6 +75,29 @@ as_zuspark_error <- function(e, con = NULL) {
     cnd$con <- con
   }
   cnd
+}
+
+# Spark's ErrorInfo, domain org.apache.spark, among the status details of
+# zugrpc condition `e`, or NULL. Any detail may be of another type or
+# domain, Spark's need not be the first, and the status is the server's,
+# so its shape is checked before each `$` (#148).
+spark_error_info <- function(e) {
+  status <- e$details
+  details <- if (is.list(status)) status$details
+  if (!is.list(details)) {
+    return(NULL)
+  }
+  for (i in which(names(details) == "ErrorInfo")) {
+    info <- details[[i]]
+    if (is.list(info) && identical(info$domain, "org.apache.spark")) {
+      return(info)
+    }
+  }
+  NULL
+}
+
+string_or_na <- function(x) {
+  if (is.character(x) && length(x) == 1L) x else NA_character_
 }
 
 # Evaluates `expr`, raising any zugrpc condition as zuspark's.
@@ -102,10 +140,18 @@ spark_error_details <- function(err, con = err$con) {
     zuspark_abort("zuspark_error", "`err` must be a `zuspark_sql_error`.")
   }
   check_open(con)
-  if (is.na(err$error_id %||% NA)) {
+  id <- err$error_id
+  if (is.null(id) || (length(id) == 1L && is.na(id))) {
     zuspark_abort(
       "zuspark_error",
       "This error has no error id: the server keeps details only with `spark.sql.connect.enrichError.enabled` on."
+    )
+  }
+  # One the caller changed, say: a zuspark_error, not R's own (#144).
+  if (!is_string(id)) {
+    zuspark_abort(
+      "zuspark_error",
+      "The error's `error_id` must be a single, non-empty string."
     )
   }
   request <- c(session_fields(con), list(error_id = err$error_id))
@@ -141,7 +187,32 @@ spark_error_details <- function(err, con = err$con) {
       error_id = err$error_id
     )
   }
+  # root_error_idx and each cause_idx index `errors`; one that does not
+  # would make a phantom entry or a cause that points nowhere (#148).
+  n <- length(errors)
+  check_index <- function(i) {
+    if (
+      !is.numeric(i) ||
+        length(i) != 1L ||
+        is.na(i) ||
+        i < 0 ||
+        i >= n ||
+        i != trunc(i)
+    ) {
+      zuspark_abort(
+        "zuspark_protocol_error",
+        sprintf(
+          "The server's error details point at an error that is not among the %d it sent.",
+          n
+        )
+      )
+    }
+  }
   root <- response$root_error_idx %||% 0
+  check_index(root)
+  for (e in errors) {
+    if (!is.null(e$cause_idx)) check_index(e$cause_idx)
+  }
   error_order <- c(root, setdiff(seq_along(errors) - 1, root))
   lapply(errors[error_order + 1], function(e) error_detail(e, error_order))
 }
@@ -186,88 +257,206 @@ error_detail <- function(e, error_order) {
   )
 }
 
-# A flat JSON array of strings, or an object of string values, as Spark
-# writes classes and messageParameters: a character vector, named for an
-# object. Anything else, or NA, gives character(0).
-# The four hex digits after the \u at position `i` of `chars`, as a number,
-# or NA when they are cut short or not hex.
-json_code_unit <- function(chars, i) {
-  hex <- chars[i + 1:4]
-  if (anyNA(hex) || !all(grepl("^[0-9A-Fa-f]$", hex))) {
-    return(NA_integer_)
-  }
-  strtoi(paste(hex, collapse = ""), 16L)
-}
-
+# A JSON array of strings, or an object of string values, as Spark writes
+# classes and messageParameters: a character vector, named for an object,
+# repeated names kept. A value that is not a string (null, a number,
+# true, an array, an object) is skipped, alone (#130). Empty, NA, or text
+# that is not one JSON array or object gives character(0), never an
+# error: the text is the server's. Inside a string an escape cut short, a
+# lone surrogate or an unknown escape is read leniently, and a \u0000 is
+# dropped, since R strings cannot hold it.
 parse_json_strings <- function(json) {
-  if (is.null(json) || is.na(json) || !nzchar(trimws(json))) {
+  if (!is.character(json) || length(json) != 1L || is.na(json)) {
     return(character())
   }
-  chars <- strsplit(trimws(json), "")[[1L]]
-  n <- length(chars)
+  cp <- utf8ToInt(enc2utf8(json))
+  if (!length(cp) || anyNA(cp)) {
+    return(character())
+  }
+  tryCatch(json_strings(cp), zuspark_json_malformed = function(e) character())
+}
+
+json_max_depth <- 64L
+
+# The parser of parse_json_strings(), over the text's code points.
+json_strings <- function(cp) {
+  n <- length(cp)
   i <- 1L
-  strings <- character()
+  malformed <- function() {
+    stop(errorCondition(
+      "Not one JSON array or object.",
+      class = "zuspark_json_malformed"
+    ))
+  }
+  peek <- function() if (i <= n) cp[[i]] else -1L
+  skip_ws <- function() {
+    while (i <= n && cp[[i]] %in% c(32L, 9L, 10L, 13L)) {
+      i <<- i + 1L
+    }
+  }
+  hex_digits <- c(48:57, 65:70, 97:102)
+  # The \u escape whose four hex digits start at `i`: its code unit, or NA
+  # when they are cut short, after consuming the digits there are.
+  code_unit <- function() {
+    k <- 0L
+    while (k < 4L && i + k <= n && cp[[i + k]] %in% hex_digits) {
+      k <- k + 1L
+    }
+    digits <- cp[seq_len(k) + i - 1L]
+    i <<- i + k
+    if (k < 4L) NA_integer_ else strtoi(intToUtf8(digits), 16L)
+  }
   read_string <- function() {
-    out <- character()
     i <<- i + 1L
-    while (i <= n && chars[[i]] != "\"") {
-      ch <- chars[[i]]
-      if (ch == "\\" && i < n) {
+    out <- integer(n)
+    k <- 0L
+    repeat {
+      if (i > n) {
+        malformed()
+      }
+      ch <- cp[[i]]
+      i <<- i + 1L
+      if (ch == 34L) {
+        break
+      }
+      if (ch == 92L) {
+        if (i > n) {
+          malformed()
+        }
+        esc <- cp[[i]]
         i <<- i + 1L
-        esc <- chars[[i]]
         ch <- switch(
-          esc,
-          n = "\n",
-          t = "\t",
-          r = "\r",
-          b = "\b",
-          f = "\f",
+          intToUtf8(esc),
+          n = 10L,
+          t = 9L,
+          r = 13L,
+          b = 8L,
+          f = 12L,
           u = {
-            code <- json_code_unit(chars, i)
-            i <<- i + 4L
+            code <- code_unit()
             # A UTF-16 surrogate pair is one character: \ud83d\ude00.
             if (
               !is.na(code) &&
                 code >= 0xD800 &&
                 code <= 0xDBFF &&
-                identical(chars[i + 1:2], c("\\", "u"))
+                i + 1L <= n &&
+                cp[[i]] == 92L &&
+                cp[[i + 1L]] == 117L
             ) {
-              low <- json_code_unit(chars, i + 2L)
+              at <- i
+              i <<- i + 2L
+              low <- code_unit()
               if (!is.na(low) && low >= 0xDC00 && low <= 0xDFFF) {
                 code <- 0x10000 + (code - 0xD800) * 0x400 + (low - 0xDC00)
-                i <<- i + 6L
+              } else {
+                i <<- at
               }
             }
             # An escape cut short, or a lone surrogate, is the replacement
             # character rather than "NA".
             if (is.na(code) || (code >= 0xD800 && code <= 0xDFFF)) {
-              "\ufffd"
+              0xFFFDL
             } else {
-              intToUtf8(code)
+              code
             }
           },
           esc
         )
       }
-      out <- c(out, ch)
+      if (ch != 0L) {
+        k <- k + 1L
+        out[[k]] <- ch
+      }
+    }
+    intToUtf8(out[seq_len(k)])
+  }
+  # A literal or a number, which is skipped.
+  skip_scalar <- function() {
+    start <- i
+    while (
+      i <= n && !(cp[[i]] %in% c(44L, 58L, 93L, 125L, 32L, 9L, 10L, 13L))
+    ) {
       i <<- i + 1L
     }
+    word <- if (i > start) intToUtf8(cp[start:(i - 1L)]) else ""
+    number <- "^-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][+-]?[0-9]+)?$"
+    if (!(word %in% c("null", "true", "false") || grepl(number, word))) {
+      malformed()
+    }
+  }
+  # The value at `i`: a string, or NULL for any other, which is skipped.
+  read_value <- function(depth) {
+    skip_ws()
+    ch <- peek()
+    if (ch == 34L) {
+      return(read_string())
+    }
+    if (ch == 91L || ch == 123L) {
+      read_container(depth + 1L)
+      return(NULL)
+    }
+    skip_scalar()
+    NULL
+  }
+  # The array or object at `i`: its string values, and their keys.
+  read_container <- function(depth) {
+    if (depth > json_max_depth) {
+      malformed()
+    }
+    object <- cp[[i]] == 123L
+    close <- if (object) 125L else 93L
     i <<- i + 1L
-    paste(out, collapse = "")
-  }
-  while (i <= n) {
-    if (chars[[i]] == "\"") {
-      strings <- c(strings, read_string())
-    } else {
-      i <- i + 1L
+    keys <- character()
+    values <- character()
+    skip_ws()
+    if (peek() == close) {
+      i <<- i + 1L
+      return(list(keys = keys, values = values))
+    }
+    repeat {
+      key <- NULL
+      if (object) {
+        skip_ws()
+        if (peek() != 34L) {
+          malformed()
+        }
+        key <- read_string()
+        skip_ws()
+        if (peek() != 58L) {
+          malformed()
+        }
+        i <<- i + 1L
+      }
+      value <- read_value(depth)
+      if (!is.null(value)) {
+        values <- c(values, value)
+        keys <- c(keys, key)
+      }
+      skip_ws()
+      ch <- peek()
+      i <<- i + 1L
+      if (ch == close) {
+        return(list(keys = keys, values = values))
+      }
+      if (ch != 44L) malformed()
     }
   }
-  if (chars[[1L]] == "{") {
-    if (length(strings) %% 2L) {
-      return(character())
-    }
-    keys <- strings[c(TRUE, FALSE)]
-    return(stats::setNames(strings[c(FALSE, TRUE)], keys))
+
+  skip_ws()
+  top <- peek()
+  if (top != 91L && top != 123L) {
+    malformed()
   }
-  strings
+  out <- read_container(1L)
+  skip_ws()
+  if (i <= n) {
+    malformed()
+  }
+  if (!length(out$values)) {
+    return(character())
+  }
+  if (top == 123L) {
+    names(out$values) <- out$keys
+  }
+  out$values
 }
