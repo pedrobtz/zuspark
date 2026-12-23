@@ -203,3 +203,18 @@ test_that("live: raw vectors round-trip as BINARY and POSIXlt as an instant; oth
   expect_error(DBI::dbWriteTable(con, "zuspark_live_bad", bad, temporary = TRUE), class = "zuspark_error")
   expect_false(DBI::dbExistsTable(con, "zuspark_live_bad"))
 })
+
+test_that("live: a matrix column is refused, and an AsIs list of raw is one value per row (#151)", {
+  con <- local_live_dbi()
+  bad <- data.frame(a = 1:2)
+  bad$m <- matrix(1:4, 2)
+  expect_error(DBI::dbWriteTable(con, "zuspark_live_matrix", bad, temporary = TRUE), class = "zuspark_error")
+  expect_false(DBI::dbExistsTable(con, "zuspark_live_matrix"))
+
+  ok <- data.frame(a = 1:2)
+  ok$b <- I(list(as.raw(1), NULL))
+  DBI::dbWriteTable(con, "zuspark_live_asis", ok, temporary = TRUE, overwrite = TRUE)
+  back <- DBI::dbGetQuery(con, "SELECT * FROM zuspark_live_asis ORDER BY a")
+  expect_identical(nrow(back), 2L)
+  expect_identical(back$b, list(as.raw(1), NULL))
+})

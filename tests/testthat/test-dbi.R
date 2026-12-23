@@ -387,3 +387,30 @@ test_that("DBI refuses a column it can't write before sending anything (#127)", 
   expect_error(DBI::dbDataType(con, numeric_version("1.2")), class = "zuspark_error")
   expect_identical(calls$methods, c("Config", "AnalyzePlan"))
 })
+
+test_that("a matrix column is refused, not written as extra rows (#151)", {
+  with_column <- function(col) {
+    df <- data.frame(a = 1:2)
+    df$m <- col
+    df
+  }
+  for (col in list(matrix(1:4, 2), matrix(1:2, 2), array(1:2), data.frame(x = 1:2, y = 3:4))) {
+    expect_error(spark_values_select(with_column(col)), class = "zuspark_error")
+  }
+  # With no rows too, where the table would be made with the wrong columns.
+  for (col in list(matrix(1:4, 2), data.frame(x = 1:2, y = 3:4))) {
+    expect_error(spark_values_select(with_column(col)[0, , drop = FALSE]), class = "zuspark_error")
+  }
+  # An AsIs list of raw vectors is one value per row.
+  expect_identical(
+    spark_values_select(with_column(I(list(as.raw(1), NULL)))),
+    "SELECT * FROM VALUES (CAST(1 AS INT), CAST(X'01' AS BINARY)), (CAST(2 AS INT), CAST(NULL AS BINARY)) AS t(`a`, `m`)"
+  )
+
+  skip_if_not_installed("DBI")
+  calls <- local_replay("connect")
+  con <- DBI::dbConnect(spark_driver(), con = replay_connect("connect"))
+  expect_error(DBI::dbWriteTable(con, "t", with_column(matrix(1:4, 2)), temporary = TRUE), class = "zuspark_error")
+  expect_error(DBI::dbAppendTable(con, "t", with_column(matrix(1:4, 2))), class = "zuspark_error")
+  expect_identical(calls$methods, c("Config", "AnalyzePlan"))
+})

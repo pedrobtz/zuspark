@@ -40,8 +40,8 @@
 #'
 #' A list column is written as `BINARY` only when each element is a raw
 #' vector or `NULL`, as in a blob; other lists, such as `numeric_version`,
-#' and data frame columns are an error. `POSIXlt` is written as the instant
-#' it names, as `POSIXct` is.
+#' and matrix and data frame columns are an error. `POSIXlt` is written as
+#' the instant it names, as `POSIXct` is.
 #'
 #' @return A `ZusparkDriver` object.
 #' @export
@@ -218,8 +218,19 @@ spark_values_select <- function(df, types = NULL) {
   )
 }
 
-# Each column's Spark type, refusing a column that can't be written.
+# Each column's Spark type, refusing a column that can't be written. A
+# column must hold one value per row: a matrix's literals would be
+# nrow * ncol, and paste() would recycle the other columns to match (#151).
 write_column_types <- function(df) {
+  for (i in seq_along(df)) {
+    col <- df[[i]]
+    if (!is.null(dim(col)) || NROW(col) != nrow(df)) {
+      zuspark_abort(
+        "zuspark_error",
+        sprintf("Column %d (`%s`) is a matrix or data frame: write each of its columns as a column of its own.", i, names(df)[[i]])
+      )
+    }
+  }
   vapply(df, spark_data_type, character(1))
 }
 
