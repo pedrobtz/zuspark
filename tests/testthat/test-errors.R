@@ -157,3 +157,21 @@ test_that("Spark's JSON values parse whole: empty, and values that are not strin
     expect_identical(parse_json_strings(bad), character(), label = bad)
   }
 })
+
+test_that("parse_json_strings() reads Spark's JSON as jsonlite does (#109)", {
+  # 413 arrays and objects of strings: every escape, \u in either case,
+  # surrogate pairs, raw non-ASCII, whitespace between tokens, empty
+  # strings and keys, repeated keys.
+  corpus <- json_corpus()
+  expect_gt(length(corpus), 400L)
+  compare <- function() {
+    for (case in corpus) {
+      expect_identical(parse_json_strings(case$json), case$expected, label = case$json)
+    }
+  }
+  compare()
+  # The same outside a UTF-8 locale, in a hostile session.
+  withr::local_locale(c(LC_CTYPE = "C"))
+  withr::local_options(OutDec = ",", scipen = -5, digits = 3)
+  compare()
+})
