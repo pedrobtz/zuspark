@@ -148,7 +148,9 @@ test_that("the encoded plans are stable", {
   })
 })
 
-test_that("spark_execute() counts a batch without row_count as no rows", {
+test_that("spark_execute() refuses batches without row_count that hold rows (#153)", {
+  # A missing row_count is 0, and these batches hold rows: counting them
+  # as none, as spark_execute() did, hid the server's error.
   local_replay("sql-query", responses = list(`5` = function(messages) {
     for (i in seq_along(messages)) {
       messages <- edit_response(messages, i, function(x) {
@@ -159,6 +161,55 @@ test_that("spark_execute() counts a batch without row_count as no rows", {
     messages
   }))
   con <- replay_connect("sql-query")
-  expect_identical(spark_execute(con, "SELECT id, id * 2 AS twice, CAST(id AS STRING) AS s FROM range(5)"), 0)
+  expect_error(
+    spark_execute(con, "SELECT id, id * 2 AS twice, CAST(id AS STRING) AS s FROM range(5)"),
+    class = "zuspark_protocol_error"
+  )
   close_connection(con)
+
+  # An empty result's one batch holds no rows and counts none.
+  local_replay("sql-empty")
+  con <- replay_connect("sql-empty")
+  expect_identical(spark_execute(con, "SELECT id FROM range(3) WHERE id > 99"), 0)
+  close_connection(con)
+})
+
+test_that("each batch's row_count is checked against its rows, on every path (#153)", {
+  # Without start_offset, as Spark 3.5 sends batches, so that only the
+  # counts can tell. The batches hold 1, 1, 1 and 2 rows.
+  lies <- list(
+    # Wrong per batch, right in total.
+    shifted = c(0, 2, 1, 2),
+    # One batch says none.
+    missing = c(0, 1, 1, 2)
+  )
+  verbs <- list(
+    collect = function(con) spark_collect(spark_sql(con, query_sql())),
+    fetch = function(con) spark_fetch(spark_sql(con, query_sql())),
+    execute = function(con) spark_execute(con, query_sql())
+  )
+  for (lie in names(lies)) {
+    counts <- lies[[lie]]
+    for (verb in names(verbs)) {
+      local_replay("sql-query", responses = list(`5` = function(messages) {
+        k <- 0L
+        edit_batches(without_offsets(messages), function(b) {
+          k <<- k + 1L
+          b$row_count <- counts[[k]]
+          b
+        })
+      }))
+      con <- replay_connect("sql-query")
+      expect_error(verbs[[verb]](con), class = "zuspark_protocol_error", label = paste(lie, verb))
+      close_connection(con)
+    }
+  }
+
+  # The true counts, without start_offset, pass on every path.
+  for (verb in names(verbs)) {
+    local_replay("sql-query", responses = list(`5` = without_offsets))
+    con <- replay_connect("sql-query")
+    expect_no_error(verbs[[verb]](con))
+    close_connection(con)
+  }
 })

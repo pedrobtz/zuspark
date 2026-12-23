@@ -63,7 +63,7 @@ spark_execute <- function(con, sql) {
   rows <- 0
   count_rows <- function(response) {
     if (!is.null(response$arrow_batch)) {
-      rows <<- rows + (response$arrow_batch$row_count %||% 0)
+      rows <<- rows + batch_rows(response$arrow_batch)
     }
   }
   execute_plan(con, list(root = x$relation), on_response = count_rows)
@@ -187,7 +187,8 @@ new_query <- function(con, sql, relation) {
 
 # Executes the query's relation and collects its ArrowBatch payloads, each
 # a whole IPC stream (design §5). start_offset, when the server sends it,
-# must be the running total of the rows before it.
+# must be the running total of the rows before it, and each row_count the
+# batch's own rows.
 fetch_batches <- function(x) {
   check_open(x$con)
   batches <- vector("list", 16L)
@@ -212,7 +213,7 @@ fetch_batches <- function(x) {
         )
       )
     }
-    rows <<- rows + (batch$row_count %||% 0)
+    rows <<- rows + batch_rows(batch)
     n <<- n + 1L
     if (n > length(batches)) {
       length(batches) <<- 2L * length(batches)
@@ -237,6 +238,29 @@ fetch_batches <- function(x) {
     )
   }
   list(batches = batches[seq_len(n)], rows = rows)
+}
+
+# The rows of one ArrowBatch, which must be its row_count (design §7.5).
+# zuarrow counts them from the record batch headers, decoding no column;
+# a total checked only at the end lets a wrong count per batch through,
+# and spark_fetch() and spark_execute() checked none (#153).
+batch_rows <- function(batch) {
+  claimed <- batch$row_count %||% 0
+  held <- nrow(arrow_call(zuarrow::arrow_read(
+    batch$data %||% raw(),
+    columns = integer()
+  )))
+  if (claimed != held) {
+    zuspark_abort(
+      "zuspark_protocol_error",
+      sprintf(
+        "The server counted %s rows in a batch that holds %s.",
+        sprintf("%.0f", claimed),
+        sprintf("%.0f", held)
+      )
+    )
+  }
+  held
 }
 
 read_batches <- function(batches) {

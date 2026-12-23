@@ -654,7 +654,12 @@ a list of IPC streams as one (pedrobtz/zuarrow#90). Every batch repeats
 the schema, and zuarrow checks each against the first; a mismatch is
 its `zuarrow_format_error`, which `zuspark` rethrows as a
 `zuspark_protocol_error`. So is a `row_count` that disagrees with
-the decoded rows or a `start_offset` that is not the running total. A
+the decoded rows or a `start_offset` that is not the running total.
+*2026-12-23 (#153):* the `row_count` is checked per batch, on every path
+(`spark_collect()`, `spark_fetch()`, `spark_execute()`), against the rows
+zuarrow counts from the batch's record batch headers with no column
+decoded (`columns = integer()`, about 60 µs a batch); a total checked at
+the end let counts that were wrong per batch but right in sum through. A
 `response_type` the client does not know is skipped and counted, so a
 newer server's extra messages do not break a result. `metrics` and
 `observed_metrics` are kept on the query object for `summary()`.
