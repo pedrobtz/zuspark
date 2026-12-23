@@ -356,8 +356,11 @@ define_dbi <- function(ns) {
   })
   setMethod(DBI::dbGetInfo, "ZusparkConnection", function(dbObj, ...) {
     con <- dbObj@con
+    target <- regmatches(con$endpoint, regexec("^https?://(.*):([0-9]+)$", con$endpoint))[[1L]]
     list(
       dbname = "spark", db.version = con$spark_version, url = con$url,
+      host = if (length(target) == 3L) target[[2L]] else NA_character_,
+      port = if (length(target) == 3L) as.integer(target[[3L]]) else NA_integer_,
       session_id = con$session_id, username = con$user_id
     )
   })
@@ -449,6 +452,11 @@ define_dbi <- function(ns) {
   }
   setMethod(DBI::dbFetch, "ZusparkResult", function(res, n = -1, ...) {
     state <- valid_state(res)
+    # DBI: NA is as many rows as the driver likes, at least one. These are
+    # all read already, so it is all of them.
+    if ((is.logical(n) || is.numeric(n)) && length(n) == 1L && is.na(n) && !is.nan(n)) {
+      n <- -1
+    }
     if (!is.numeric(n) || length(n) != 1L || is.na(n) || (n != -1 && n < 0) ||
       (is.finite(n) && n != round(n))) {
       zuspark_abort("zuspark_error", "`n` must be a whole number, -1 or Inf.")

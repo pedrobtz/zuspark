@@ -148,9 +148,11 @@ test_that("a statement result has NA rows affected, a query 0, and cleared resul
   con <- DBI::dbConnect(spark_driver(), con = replay_connect("sql-query"))
   res <- DBI::dbSendQuery(con, "SELECT id, id * 2 AS twice, CAST(id AS STRING) AS s FROM range(5)")
   expect_identical(DBI::dbGetRowsAffected(res), 0L)
-  for (n in list(NA, "a", -2, 1.5)) {
+  for (n in list(NA_character_, "a", -2, 1.5)) {
     expect_error(DBI::dbFetch(res, n), class = "zuspark_error")
   }
+  # DBI: n = NA is as many rows as the driver likes, at least one (#111).
+  expect_identical(nrow(DBI::dbFetch(res, NA)), 5L)
   DBI::dbClearResult(res)
   expect_error(DBI::dbHasCompleted(res), class = "zuspark_error")
   expect_error(DBI::dbGetStatement(res), class = "zuspark_error")

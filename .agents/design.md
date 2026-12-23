@@ -1004,6 +1004,20 @@ the error it carried.
   recorded responses give `zuspark_protocol_error`, never a crash; the
   decoders are `zuproto`'s and `zuarrow`'s, both fuzzed already.
 - **From the family** (R3): `test-abi.R` asserts there is no `src/`.
+- **DBItest.** *Decided 2026-12-23 (#111):* DBItest runs in the suite,
+  and in R CMD check, through a fake server that answers any call in
+  any order (`helper-fake-spark.R`), because the lifecycle cases (stale
+  results, closed and invalid connections, clearing twice) need no SQL
+  evaluated and must not wait on a live job. The cases only Spark can
+  answer (types, quoting round trips, tables) run live, with
+  `zuspark.lossy = "allow"` since Spark reads `1.5` as a DECIMAL. The
+  Arrow suite is not run: DBI's Arrow methods are DBI's defaults over
+  `dbSendQuery()`, and zuspark's Arrow route is `spark_fetch()` (D6).
+  Each skipped case has its reason in `helper-dbitest.R`, from D5, D10
+  and the time types, and is held to not passing; #89's review did not
+  record its list, so this one is new. The run found that `dbFetch(n =
+  NA)` was refused and `dbGetInfo()` had no `host` or `port`; both are
+  fixed rather than skipped, because DBI requires them.
 
 ## 10. Performance targets
 
