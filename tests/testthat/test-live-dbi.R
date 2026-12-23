@@ -103,13 +103,6 @@ test_that("live: copy_to() overwrites a permanent table", {
   expect_identical(sort(dplyr::pull(p, x)), 4:5)
 })
 
-# Strings Spark's variable substitution would rewrite (#124), with quotes
-# and backslashes around them.
-live_awkward_strings <- c(
-  "${x}", "price ${amount}", "$${x}", "${env:HOME}", "${system:java.version}",
-  "${spark.app.name}", "back\\${x}", "a$b", "it's ${x}", "back\\slash", "C:\\new\\table"
-)
-
 test_that("live: `$` survives Spark's variable substitution, and `${` identifiers are refused (#124)", {
   con <- local_live_dbi()
   s <- live_awkward_strings
