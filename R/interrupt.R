@@ -66,9 +66,12 @@ interrupt_rpc <- function(con, operation_id = NULL, deadline = con$deadline) {
 }
 
 # Called when an R interrupt reached a running execution: cancel the
-# stream, interrupt the operation on the server, and raise.
-interrupt_execution <- function(con, op, stream) {
-  try(stream$cancel(), silent = TRUE)
+# stream, if one is open, interrupt the operation on the server, and
+# raise.
+interrupt_execution <- function(con, op, stream = NULL) {
+  if (!is.null(stream)) {
+    try(stream$cancel(), silent = TRUE)
+  }
   failure <- NULL
   ids <- tryCatch(interrupt_rpc(con, op), error = function(e) {
     failure <<- e

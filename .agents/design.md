@@ -786,6 +786,12 @@ through `zugrpc`, which is `zuhttp` sending `RST_STREAM`, and then sends
 `InterruptRequest{interrupt_type: INTERRUPT_TYPE_OPERATION_ID,
 operation_id}`, so the server stops the job rather than only the
 transfer; the response's `interrupted_ids` is reported.
+*2026-12-23 (#137):* "while a stream is being read" is every step of a
+running execution: opening the ExecutePlan, a reattach or a re-sent
+ExecutePlan, the reattach's own first read, every later read, and the
+inline releases. The release after `ResultComplete` is not one: the
+statement has run, so an interrupt there is raised without an
+`InterruptRequest`.
 `spark_interrupt(con)` with no query sends `INTERRUPT_TYPE_ALL`.
 `deadline` is the per-call gRPC deadline, sent as `grpc-timeout`; a
 streaming call's deadline covers the whole stream, so the default is

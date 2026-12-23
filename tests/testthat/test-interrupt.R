@@ -129,3 +129,51 @@ test_that("spark_interrupt() refuses a query of another connection", {
   expect_error(spark_interrupt(other, q), class = "zuspark_error")
   close_connection(con)
 })
+
+test_that("an interrupt at any read of a running execution interrupts its operation (#137)", {
+  recorded <- query_messages()
+  cut <- list(grpc_transport_condition())
+  not_found <- list(grpc_status_condition("INTERNAL", "[INVALID_HANDLE.OPERATION_NOT_FOUND] The handle is invalid."))
+  for (kind in c("r", "grpc")) {
+    intr <- if (kind == "r") r_interrupt() else grpc_interrupt()
+    # Each site: the streams, the releases, and the calls before Interrupt.
+    sites <- list(
+      execute_open = list(list(intr), list(), "ExecutePlan"),
+      execute_first_read = list(list(list(intr)), list(), "ExecutePlan"),
+      execute_later_read = list(list(c(recorded[1:3], list(intr))), list(), "ExecutePlan"),
+      reattach_open = list(list(c(recorded[1:3], cut), intr), list(), c("ExecutePlan", "ReattachExecute")),
+      reattach_first_read = list(list(cut, list(intr)), list(), c("ExecutePlan", "ReattachExecute")),
+      reattach_later_read = list(list(c(recorded[1:3], cut), c(recorded[4:5], list(intr))), list(), c("ExecutePlan", "ReattachExecute")),
+      resent_execute_open = list(list(cut, not_found, intr), list(), c("ExecutePlan", "ReattachExecute", "ExecutePlan")),
+      inline_release = list(list(batch_copies(20)), list(function(bytes) stop(intr)), c("ExecutePlan", "ReleaseExecute"))
+    )
+    for (site in names(sites)) {
+      label <- paste(kind, site)
+      local_replay("sql-query")
+      con <- replay_connect("sql-query")
+      q <- spark_sql(con, query_sql())
+      srv <- script_execution(con, sites[[site]][[1]], releases = sites[[site]][[2]])
+      err <- tryCatch(spark_collect(q), condition = identity)
+      op <- srv$requests[[1]]$operation_id
+      expect_s3_class(err, "zuspark_interrupt_error")
+      expect_identical(err$operation_id, op, label = label)
+      expect_identical(err$interrupted_ids, op, label = label)
+      expect_identical(srv$methods, c(sites[[site]][[3]], "Interrupt", "ReleaseExecute"), label = label)
+      interrupt <- c(srv$requests[srv$methods == "Interrupt"], list(list()))[[1L]]
+      expect_identical(interrupt$interrupt_type, "INTERRUPT_TYPE_OPERATION_ID", label = label)
+      expect_identical(interrupt$operation_id, op, label = label)
+      expect_identical(utils::tail(sent_releases(srv), 1L), "all", label = label)
+      close_connection(con)
+    }
+  }
+
+  # After ResultComplete the statement has run: an interrupt during the
+  # last release is raised, and nothing is interrupted.
+  local_replay("sql-query")
+  con <- replay_connect("sql-query")
+  q <- spark_sql(con, query_sql())
+  srv <- script_execution(con, list(recorded), releases = list(function(bytes) stop(grpc_interrupt())))
+  expect_error(spark_collect(q), class = "zuspark_interrupt_error")
+  expect_identical(srv$methods, c("ExecutePlan", "ReleaseExecute"))
+  close_connection(con)
+})

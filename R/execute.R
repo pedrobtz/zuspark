@@ -76,7 +76,7 @@ execute_plan <- function(
       request_options = list(list(reattach_options = list(reattachable = TRUE)))
     )
   )
-  stream <- open_execute(con, request)
+  stream <- while_running(open_execute(con, request), con, op)
   run$stream <- stream
   stalled <- 0L
   repeat {
@@ -152,14 +152,11 @@ open_execute <- function(con, request) {
 # server status other than OK is raised.
 read_execute_stream <- function(con, op, stream, run, on_response) {
   repeat {
-    response <- tryCatch(
-      stream$next_response(),
-      zugrpc_error_transport = function(e) e,
-      # Ctrl-C while waiting: the call is cancelled and the server told to
-      # stop the job (design §7.9). zugrpc may deliver it as its own
-      # condition or leave R's interrupt as it is.
-      zugrpc_error_interrupt = function(e) interrupt_execution(con, op, stream),
-      interrupt = function(e) interrupt_execution(con, op, stream)
+    response <- while_running(
+      tryCatch(stream$next_response(), zugrpc_error_transport = function(e) e),
+      con,
+      op,
+      stream
     )
     if (inherits(response, "condition")) {
       return(response)
@@ -217,8 +214,14 @@ read_execute_stream <- function(con, op, stream, run, on_response) {
     ) {
       # Best effort, as the other releases: a read-only query whose release
       # fails still has its rows; the next release, or the last, frees what
-      # this one did not (#32).
-      release_best_effort(con, op, until = run$last_response_id)
+      # this one did not (#32). The execution still runs, so an interrupt
+      # here interrupts it.
+      while_running(
+        release_best_effort(con, op, until = run$last_response_id),
+        con,
+        op,
+        stream
+      )
       run$unreleased <- 0L
     }
   }
@@ -233,21 +236,30 @@ reattach_execute <- function(con, op, run, request) {
   if (!is.null(run$last_response_id)) {
     fields$last_response_id <- run$last_response_id
   }
-  stream <- spark_stream(
+  stream <- while_running(
+    spark_stream(
+      con,
+      "ReattachExecute",
+      fields,
+      "spark.connect.ReattachExecuteRequest",
+      "spark.connect.ExecutePlanResponse"
+    ),
     con,
-    "ReattachExecute",
-    fields,
-    "spark.connect.ReattachExecuteRequest",
-    "spark.connect.ExecutePlanResponse"
+    op
   )
   if (run$responses > 0L) {
     return(stream)
   }
   # Nothing consumed yet: look at the first answer before committing to it.
-  first <- tryCatch(
-    stream$next_response(),
-    zugrpc_error_transport = function(e) e,
-    zugrpc_error_status = function(e) e
+  first <- while_running(
+    tryCatch(
+      stream$next_response(),
+      zugrpc_error_transport = function(e) e,
+      zugrpc_error_status = function(e) e
+    ),
+    con,
+    op,
+    stream
   )
   if (inherits(first, "zugrpc_error_transport")) {
     # A cut like any other: the stream gives the condition back to the
@@ -256,14 +268,26 @@ reattach_execute <- function(con, op, run, request) {
   }
   if (inherits(first, "condition")) {
     if (operation_not_found(first)) {
-      return(open_execute(con, request))
+      return(while_running(open_execute(con, request), con, op))
     }
     stop(first)
   }
   pushed_back(first, stream)
 }
 
-# A stream whose first response has already been read.
+# Evaluates `expr`, a step of a running execution: opening or reading one
+# of its streams, or an inline release. Ctrl-C during it cancels `stream`,
+# if one is open, and asks the server to stop the operation (design §7.9),
+# on every such step (#137). zugrpc may deliver it as its own condition
+# or leave R's interrupt as it is.
+while_running <- function(expr, con, op, stream = NULL) {
+  tryCatch(
+    expr,
+    zugrpc_error_interrupt = function(e) interrupt_execution(con, op, stream),
+    interrupt = function(e) interrupt_execution(con, op, stream)
+  )
+}
+
 # Whether a failed reattach says the server never received the operation.
 # Spark's error class decides; the message is read only when the server
 # sent no ErrorInfo (#34).
