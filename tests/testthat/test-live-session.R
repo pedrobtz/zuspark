@@ -53,3 +53,16 @@ test_that("live: headers from the string reach the server without breaking calls
   con <- local_live_connection(`x-zuspark-test` = "1")
   expect_identical(spark_version(con), "4.2.1")
 })
+
+test_that("live: grpc_max_message_size bounds the responses zugrpc takes (#121)", {
+  # One row holding a 2,000,000-character string arrives as one Arrow
+  # batch of a little over 2 MB: refused under a 1 MB limit, read under a
+  # 4 MB one. The limit set in the string is the one zugrpc applies.
+  sql <- "SELECT repeat('x', 2000000) AS s"
+  small <- local_live_connection(grpc_max_message_size = 1000000)
+  err <- tryCatch(spark_collect(spark_sql(small, sql)), error = identity)
+  expect_s3_class(err, "zuspark_rpc_error")
+  expect_s3_class(err, "zugrpc_error_resource_exhausted")
+  large <- local_live_connection(grpc_max_message_size = 4000000)
+  expect_identical(nchar(spark_collect(spark_sql(large, sql))$s), 2000000L)
+})
