@@ -361,3 +361,42 @@ test_that("a transport error on a reattach's first read is a cut, and the read r
   expect_identical(sent, c("ExecutePlan", "ReattachExecute", "ReattachExecute", "ReleaseExecute"))
   close_connection(con)
 })
+
+test_that("nothing after ResultComplete is read, and one release-all follows (#135)", {
+  expected <- data.frame(id = as.numeric(0:4), twice = as.numeric(0:4 * 2), s = as.character(0:4))
+  late_batch <- edit_response(query_messages(), which_response(query_messages(), "arrow_batch"), function(x) {
+    x$arrow_batch$start_offset <- 5
+    x$response_id <- "after-the-end"
+    x
+  })[[which_response(query_messages(), "arrow_batch")]]
+  tails <- list(
+    status = spark_status_condition(),
+    transport = grpc_transport_condition(),
+    r_interrupt = r_interrupt(),
+    grpc_interrupt = grpc_interrupt(),
+    batch = late_batch
+  )
+  for (name in names(tails)) {
+    # The query's stream (spark_collect()).
+    local_replay("sql-query")
+    con <- replay_connect("sql-query")
+    q <- spark_sql(con, query_sql())
+    srv <- script_execution(con, list(c(query_messages(), tails[name])))
+    df <- tryCatch(spark_collect(q), error = identity)
+    expect_identical(df, expected, label = name)
+    expect_identical(q$rows, 5, label = name)
+    expect_identical(srv$methods, c("ExecutePlan", "ReleaseExecute"), label = name)
+    expect_identical(sent_releases(srv), "all", label = name)
+    expect_identical(srv$cancelled, 1L, label = name)
+    close_connection(con)
+
+    # The SqlCommand's stream (spark_sql()), call 3 of the recording.
+    calls <- local_replay("sql-query", responses = list(`3` = function(messages) c(messages, tails[name])))
+    con <- replay_connect("sql-query")
+    q <- tryCatch(spark_sql(con, query_sql()), error = identity)
+    expect_s3_class(q, "zuspark_query")
+    expect_identical(calls$methods, c("Config", "AnalyzePlan", "ExecutePlan", "ReleaseExecute"), label = name)
+    expect_false(is.null(calls$requests[[4]]$release_all), label = name)
+    close_connection(con)
+  }
+})

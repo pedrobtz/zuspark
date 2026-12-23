@@ -83,6 +83,10 @@ execute_plan <- function(
     before <- run$responses
     ended <- read_execute_stream(con, op, stream, run, on_response)
     if (run$complete) {
+      # Whatever the stream holds after ResultComplete is not read: not a
+      # late error, nor an interrupt, nor more rows (#135). PySpark's
+      # reattach.py stops there too.
+      try(stream$cancel(), silent = TRUE)
       break
     }
     # The stream ended, or failed, without ResultComplete: reattach.
@@ -129,8 +133,9 @@ open_execute <- function(con, request) {
   )
 }
 
-# Reads `stream` to its end. Returns NULL when it ended cleanly, or the
-# transport condition that cut it; a server status other than OK is raised.
+# Reads `stream` to its end, or to ResultComplete. Returns NULL when it
+# ended cleanly or completed, or the transport condition that cut it; a
+# server status other than OK is raised.
 read_execute_stream <- function(con, op, stream, run, on_response) {
   repeat {
     response <- tryCatch(
@@ -188,12 +193,12 @@ read_execute_stream <- function(con, op, stream, run, on_response) {
     }
     if (!is.null(response$result_complete)) {
       run$complete <- TRUE
+      return(NULL)
     }
 
     run$unreleased <- run$unreleased + 1L
     if (
-      !run$complete &&
-        run$unreleased >= release_every &&
+      run$unreleased >= release_every &&
         !is.null(run$last_response_id)
     ) {
       # Best effort, as the other releases: a read-only query whose release
