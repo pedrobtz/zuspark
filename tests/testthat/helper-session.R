@@ -35,3 +35,16 @@ double_from_hex <- function(hex) {
   })
   readBin(unlist(bytes), "double", n = length(hex), size = 8L, endian = "little")
 }
+
+# Spark 4.2.1's answer for a session it no longer holds, as its
+# SparkConnectSessionManager raises it: SESSION_CHANGED after a restart,
+# SESSION_CLOSED or SESSION_NOT_FOUND for a released or unknown id.
+lost_session_condition <- function(error_class = "INVALID_HANDLE.SESSION_CHANGED", handle = "x") {
+  spark_status_condition(
+    error_class = error_class,
+    sql_state = "HY000",
+    message = sprintf("[%s] The handle %s is invalid.", error_class, handle),
+    parameters = sprintf("{\"handle\":\"%s\"}", handle),
+    error_id = NA
+  )
+}

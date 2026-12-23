@@ -8,6 +8,11 @@
 # with metadata keys classes (JSON array), errorClass, errorId,
 # messageParameters (JSON object) and sqlState.
 
+lost_session_classes <- paste0(
+  "INVALID_HANDLE.",
+  c("SESSION_CHANGED", "SESSION_CLOSED", "SESSION_NOT_FOUND")
+)
+
 as_zuspark_error <- function(e, con = NULL) {
   if (inherits(e, "zuspark_error") || !inherits(e, "zugrpc_error")) {
     return(e)
@@ -26,7 +31,15 @@ as_zuspark_error <- function(e, con = NULL) {
     meta_value <- function(key) {
       if (key %in% names(meta)) meta[[key]] else NA_character_
     }
-    cnd_class <- "zuspark_sql_error"
+    # A server that no longer holds the session, after a restart
+    # (SESSION_CHANGED), a release or an unknown id (SESSION_CLOSED,
+    # SESSION_NOT_FOUND), is the event zuspark's own id check reports:
+    # one class for both, with Spark's fields kept (#155).
+    cnd_class <- if (meta_value("errorClass") %in% lost_session_classes) {
+      "zuspark_session_error"
+    } else {
+      "zuspark_sql_error"
+    }
     message <- trimws(
       e$grpc_message %||% e$details$message %||% conditionMessage(e)
     )

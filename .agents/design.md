@@ -532,6 +532,20 @@ callr, future, mirai or targets; with the channel on the connection the
 token went with them. A connection unserialised in another R session has
 no channel there, and every call on it is a `zuspark_session_error`.
 
+*2026-12-23 (#155):* a server that no longer holds the session answers
+`INVALID_HANDLE.SESSION_CHANGED` (after a restart, for any id seen
+before it), `SESSION_CLOSED` or `SESSION_NOT_FOUND`. These are a
+`zuspark_session_error`, not a `zuspark_sql_error`, on every path,
+with Spark's fields kept: they are the event the client's own id check
+reports, and one class lets a caller reconnect on either. Reason: the
+same lost session was a `zuspark_sql_error` from the server's check and
+a `zuspark_session_error` from the client's, so a caller had to handle
+both.
+`spark_disconnect()` returns `TRUE` when the server has lost the
+session too: the session is over either way, and whether the server can
+tell depends on whether a call since the restart made a fresh session
+for the id.
+
 ### 7.3 Executing SQL: the two-step protocol
 
 In Spark 3.4 a query was a `Relation{sql}` sent as `Plan.root`. Since
@@ -838,7 +852,7 @@ Every condition inherits from `zuspark_error`; tests assert on class.
 | `zuspark_version_error` | a server below 3.5.0 (D7) |
 | `zuspark_rpc_error` | a non-OK gRPC status with no Spark `ErrorInfo` |
 | `zuspark_sql_error` | a Spark error: `ErrorInfo` present; carries class, SQLSTATE, parameters |
-| `zuspark_session_error` | a server-side session id that changed, or a released session used |
+| `zuspark_session_error` | a server-side session id that changed, a session the server no longer holds (`INVALID_HANDLE.SESSION_*`, §7.2), or a released session used |
 | `zuspark_protocol_error` | a response that contradicts the protocol (§7.5) |
 | `zuspark_interrupt_error` | the query was interrupted; carries `interrupted_ids` |
 

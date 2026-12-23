@@ -34,9 +34,11 @@ test_that("live: a released session id is retired unless reconnects are allowed"
   withr::defer(if (!isTRUE(con$released)) spark_disconnect(con))
   id <- spark_session_id(con)[["client"]]
   expect_true(spark_disconnect(con))
-  # Spark answers INTERNAL with INVALID_HANDLE.SESSION_CLOSED.
+  # Spark answers INTERNAL with INVALID_HANDLE.SESSION_CLOSED, a session
+  # error with Spark's fields (#155).
   err <- tryCatch(spark_connect(remote, session_id = id), error = identity)
-  expect_s3_class(err, "zuspark_sql_error")
+  expect_s3_class(err, "zuspark_session_error")
+  expect_false(inherits(err, "zuspark_sql_error"))
   expect_identical(err$error_class, "INVALID_HANDLE.SESSION_CLOSED")
 
   con2 <- spark_connect(remote)
@@ -65,4 +67,53 @@ test_that("live: grpc_max_message_size bounds the responses zugrpc takes (#121)"
   expect_s3_class(err, "zugrpc_error_resource_exhausted")
   large <- local_live_connection(grpc_max_message_size = 4000000)
   expect_identical(nchar(spark_collect(spark_sql(large, sql))$s), 2000000L)
+})
+
+test_that("live: after a restart every call is a session error, and disconnect is TRUE (#155)", {
+  # ZUSPARK_TEST_RESTART is a shell command that restarts the server in
+  # ZUSPARK_TEST_REMOTE (live.yaml: docker restart spark). The test waits
+  # for the server to answer again, so the tests after it are unaffected.
+  restart <- Sys.getenv("ZUSPARK_TEST_RESTART")
+  skip_if(!nzchar(restart), "ZUSPARK_TEST_RESTART is not set")
+  remote <- live_remote()
+  used <- spark_connect(remote)
+  withr::defer(if (!isTRUE(used$released)) close_connection(used))
+  untouched <- spark_connect(remote)
+  withr::defer(if (!isTRUE(untouched$released)) close_connection(untouched))
+  q <- spark_sql(used, "SELECT 1 AS x")
+  err <- tryCatch(spark_sql(used, "SELECT * FROM zuspark_live_missing"), error = identity)
+  expect_s3_class(err, "zuspark_sql_error")
+
+  expect_identical(system(restart, ignore.stdout = TRUE), 0L)
+  waited <- Sys.time() + 180
+  repeat {
+    probe <- tryCatch(spark_connect(remote, deadline = 5), error = identity)
+    if (inherits(probe, "zuspark_connection") || Sys.time() > waited) {
+      break
+    }
+    Sys.sleep(2)
+  }
+  expect_s3_class(probe, "zuspark_connection")
+  spark_disconnect(probe)
+
+  # Spark 4.2.1 answers INVALID_HANDLE.SESSION_CHANGED on every path.
+  verbs <- list(
+    sql = function() spark_sql(used, "SELECT 1"),
+    collect = function() spark_collect(q),
+    fetch = function() spark_fetch(q),
+    execute = function() spark_execute(used, "SELECT 1"),
+    schema = function() spark_schema(q),
+    config = function() spark_config(used, "spark.app.name"),
+    interrupt = function() spark_interrupt(used),
+    details = function() spark_error_details(err)
+  )
+  for (verb in names(verbs)) {
+    cnd <- tryCatch(verbs[[verb]](), error = identity)
+    expect_s3_class(cnd, "zuspark_session_error")
+    expect_false(inherits(cnd, "zuspark_sql_error"), label = verb)
+  }
+  # The server now holds a fresh session for `used`'s id, and none for
+  # `untouched`'s: both are released.
+  expect_true(spark_disconnect(used))
+  expect_true(spark_disconnect(untouched))
 })

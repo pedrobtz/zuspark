@@ -34,8 +34,9 @@
 #'   default is 30.
 #'
 #' @return `spark_connect()` returns a `zuspark_connection`.
-#'   `spark_disconnect()` returns `TRUE` invisibly, or `FALSE` if the
-#'   session was already released.
+#'   `spark_disconnect()` returns `TRUE` invisibly, also when the server
+#'   had already lost the session (after a restart, say), or `FALSE` if
+#'   `spark_disconnect()` had already released it.
 #' @export
 #' @examplesIf nzchar(Sys.getenv("SPARK_REMOTE"))
 #' con <- spark_connect()
@@ -146,7 +147,17 @@ spark_disconnect <- function(con, allow_reconnect = FALSE) {
     return(invisible(FALSE))
   }
   on.exit(close_connection(con))
-  release_session(con, allow_reconnect = isTRUE(allow_reconnect))
+  # A copy made in another R session has no channel here, and says so
+  # rather than report a release it could not send (#26).
+  connection_channel(con)
+  tryCatch(
+    release_session(con, allow_reconnect = isTRUE(allow_reconnect)),
+    # A server that lost the session, a restart for one, has ended it:
+    # the release is done either way. Whether it can tell depends on
+    # whether a call since made it a fresh session, so the answer must
+    # not (#155).
+    zuspark_session_error = function(e) NULL
+  )
   invisible(TRUE)
 }
 

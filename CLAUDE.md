@@ -224,8 +224,10 @@ only Ubuntu runners have Docker.
 - [helper-live.R](tests/testthat/helper-live.R): `test-live-*.R` run only
   with `ZUSPARK_TEST_REMOTE` set, and the reattach test only with
   `ZUSPARK_TEST_REMOTE_CUT`, a server that cuts streams (see Commands);
-  `tools/ci-live-tests.R` runs them in `live.yaml` and fails if one
-  skips.
+  the restart test only with `ZUSPARK_TEST_RESTART`, a shell command
+  that restarts the first server (`docker restart spark` in
+  `live.yaml`); `tools/ci-live-tests.R` runs them in `live.yaml` and
+  fails if one skips.
 - [test-hostile.R](tests/testthat/test-hostile.R) replays `sql-query`
   with one response truncated, flipped or given oversized counts; a
   malformed message must be a `zuspark_protocol_error`, and any damage

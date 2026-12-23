@@ -53,8 +53,9 @@ session.}
 }
 \value{
 \code{spark_connect()} returns a \code{zuspark_connection}.
-\code{spark_disconnect()} returns \code{TRUE} invisibly, or \code{FALSE} if the
-session was already released.
+\code{spark_disconnect()} returns \code{TRUE} invisibly, also when the server
+had already lost the session (after a restart, say), or \code{FALSE} if
+\code{spark_disconnect()} had already released it.
 }
 \description{
 \code{spark_connect()} opens a session on a Spark Connect endpoint: it builds

@@ -652,3 +652,90 @@ test_that("a request zuproto can't encode is a zuspark_error (#133)", {
   expect_s3_class(err$parent, "zuproto_error")
   close_connection(con)
 })
+
+test_that("a server that lost the session is a session error on every path (#155)", {
+  for (class in paste0("INVALID_HANDLE.", c("SESSION_CHANGED", "SESSION_CLOSED", "SESSION_NOT_FOUND"))) {
+    cnd <- as_zuspark_error(lost_session_condition(class))
+    expect_s3_class(cnd, "zuspark_session_error")
+    expect_s3_class(cnd, "zuspark_error")
+    expect_false(inherits(cnd, "zuspark_sql_error"), label = class)
+    # zugrpc's classes stay behind zuspark's, and Spark's fields are kept.
+    expect_s3_class(cnd, "zugrpc_error_internal")
+    expect_identical(cnd$error_class, class)
+    expect_identical(cnd$message_parameters, c(handle = "x"))
+  }
+  expect_s3_class(as_zuspark_error(lost_session_condition("INVALID_HANDLE.OPERATION_NOT_FOUND")), "zuspark_sql_error")
+
+  # After a restart the server answers every call with SESSION_CHANGED.
+  local_replay("sql-query")
+  con <- replay_connect("sql-query")
+  q <- spark_sql(con, query_sql())
+  err <- as_zuspark_error(spark_status_condition(), con)
+  changed <- lost_session_condition(handle = con$session_id)
+  con$transport <- function(con, method, bytes, deadline, streaming = FALSE) {
+    if (streaming) replay_stream(list(changed)) else stop(changed)
+  }
+  verbs <- list(
+    sql = function() spark_sql(con, "SELECT 1"),
+    collect = function() spark_collect(q),
+    fetch = function() spark_fetch(q),
+    execute = function() spark_execute(con, "SELECT 1"),
+    schema = function() spark_schema(q),
+    config = function() spark_config(con, "spark.app.name"),
+    interrupt = function() spark_interrupt(con),
+    details = function() spark_error_details(err)
+  )
+  for (verb in names(verbs)) {
+    expect_error(verbs[[verb]](), class = "zuspark_session_error", label = verb)
+  }
+  close_connection(con)
+
+  # A query whose release after ResultComplete finds the session closed.
+  local_replay("sql-query", responses = list(`6` = function(bytes) stop(lost_session_condition("INVALID_HANDLE.SESSION_CLOSED"))))
+  con <- replay_connect("sql-query")
+  q <- spark_sql(con, query_sql())
+  expect_error(spark_collect(q), class = "zuspark_session_error")
+  close_connection(con)
+})
+
+test_that("spark_disconnect() returns TRUE whether or not the server kept the session (#155)", {
+  release_answers <- list(
+    # The first call since a restart: the new server holds no session for
+    # the id, and answers without a server-side id.
+    first_call = function(bytes) {
+      x <- zuproto::proto_decode(bytes, "spark.connect.ReleaseSessionResponse", spark_pool())
+      x$server_side_session_id <- NULL
+      encode_response(x, "ReleaseSession")
+    },
+    # After a call, which made a fresh session for the id: its new id.
+    after_a_call = function(bytes) {
+      x <- zuproto::proto_decode(bytes, "spark.connect.ReleaseSessionResponse", spark_pool())
+      x$server_side_session_id <- "00000000-0000-4000-8000-000000000000"
+      encode_response(x, "ReleaseSession")
+    },
+    # Spark's own answer for a session it does not hold.
+    not_found = function(bytes) stop(lost_session_condition("INVALID_HANDLE.SESSION_NOT_FOUND"))
+  )
+  for (name in names(release_answers)) {
+    calls <- local_replay("connect", responses = list(`3` = release_answers[[name]]))
+    con <- replay_connect("connect")
+    key <- con$channel_key
+    expect_identical(
+      tryCatch(withVisible(spark_disconnect(con)), error = identity),
+      list(value = TRUE, visible = FALSE),
+      label = name
+    )
+    expect_identical(calls$methods[[3]], "ReleaseSession", label = name)
+    expect_true(con$released)
+    expect_false(exists(key, envir = channels, inherits = FALSE))
+    expect_false(spark_disconnect(con))
+  }
+
+  # A connection whose channel is not in this R session still says so.
+  local_replay("connect")
+  con <- replay_connect("connect")
+  try(zugrpc::grpc_close(channels[[con$channel_key]]), silent = TRUE)
+  rm(list = con$channel_key, envir = channels)
+  expect_error(spark_disconnect(con), class = "zuspark_session_error")
+  expect_true(con$released)
+})
