@@ -344,7 +344,9 @@ release_best_effort <- function(con, op, ...) {
     zuspark_error = function(e) e
   )
   # Raised here, outside tryCatch(), whose own handler would catch it.
-  if (inherits(failure, c("zuspark_session_error", "zuspark_interrupt_error"))) {
+  if (
+    inherits(failure, c("zuspark_session_error", "zuspark_interrupt_error"))
+  ) {
     stop(failure)
   }
   invisible()

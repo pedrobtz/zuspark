@@ -184,8 +184,12 @@ spark_error_details <- function(err, con = err$con) {
   n <- length(errors)
   check_index <- function(i) {
     if (
-      !is.numeric(i) || length(i) != 1L || is.na(i) ||
-        i < 0 || i >= n || i != trunc(i)
+      !is.numeric(i) ||
+        length(i) != 1L ||
+        is.na(i) ||
+        i < 0 ||
+        i >= n ||
+        i != trunc(i)
     ) {
       zuspark_abort(
         "zuspark_protocol_error",
@@ -271,18 +275,25 @@ json_strings <- function(cp) {
   n <- length(cp)
   i <- 1L
   malformed <- function() {
-    stop(errorCondition("Not one JSON array or object.", class = "zuspark_json_malformed"))
+    stop(errorCondition(
+      "Not one JSON array or object.",
+      class = "zuspark_json_malformed"
+    ))
   }
   peek <- function() if (i <= n) cp[[i]] else -1L
   skip_ws <- function() {
-    while (i <= n && cp[[i]] %in% c(32L, 9L, 10L, 13L)) i <<- i + 1L
+    while (i <= n && cp[[i]] %in% c(32L, 9L, 10L, 13L)) {
+      i <<- i + 1L
+    }
   }
   hex_digits <- c(48:57, 65:70, 97:102)
   # The \u escape whose four hex digits start at `i`: its code unit, or NA
   # when they are cut short, after consuming the digits there are.
   code_unit <- function() {
     k <- 0L
-    while (k < 4L && i + k <= n && cp[[i + k]] %in% hex_digits) k <- k + 1L
+    while (k < 4L && i + k <= n && cp[[i + k]] %in% hex_digits) {
+      k <- k + 1L
+    }
     digits <- cp[seq_len(k) + i - 1L]
     i <<- i + k
     if (k < 4L) NA_integer_ else strtoi(intToUtf8(digits), 16L)
@@ -292,14 +303,18 @@ json_strings <- function(cp) {
     out <- integer(n)
     k <- 0L
     repeat {
-      if (i > n) malformed()
+      if (i > n) {
+        malformed()
+      }
       ch <- cp[[i]]
       i <<- i + 1L
       if (ch == 34L) {
         break
       }
       if (ch == 92L) {
-        if (i > n) malformed()
+        if (i > n) {
+          malformed()
+        }
         esc <- cp[[i]]
         i <<- i + 1L
         ch <- switch(
@@ -313,8 +328,12 @@ json_strings <- function(cp) {
             code <- code_unit()
             # A UTF-16 surrogate pair is one character: \ud83d\ude00.
             if (
-              !is.na(code) && code >= 0xD800 && code <= 0xDBFF &&
-                i + 1L <= n && cp[[i]] == 92L && cp[[i + 1L]] == 117L
+              !is.na(code) &&
+                code >= 0xD800 &&
+                code <= 0xDBFF &&
+                i + 1L <= n &&
+                cp[[i]] == 92L &&
+                cp[[i + 1L]] == 117L
             ) {
               at <- i
               i <<- i + 2L
@@ -327,7 +346,11 @@ json_strings <- function(cp) {
             }
             # An escape cut short, or a lone surrogate, is the replacement
             # character rather than "NA".
-            if (is.na(code) || (code >= 0xD800 && code <= 0xDFFF)) 0xFFFDL else code
+            if (is.na(code) || (code >= 0xD800 && code <= 0xDFFF)) {
+              0xFFFDL
+            } else {
+              code
+            }
           },
           esc
         )
@@ -342,7 +365,9 @@ json_strings <- function(cp) {
   # A literal or a number, which is skipped.
   skip_scalar <- function() {
     start <- i
-    while (i <= n && !(cp[[i]] %in% c(44L, 58L, 93L, 125L, 32L, 9L, 10L, 13L))) {
+    while (
+      i <= n && !(cp[[i]] %in% c(44L, 58L, 93L, 125L, 32L, 9L, 10L, 13L))
+    ) {
       i <<- i + 1L
     }
     word <- if (i > start) intToUtf8(cp[start:(i - 1L)]) else ""
@@ -367,7 +392,9 @@ json_strings <- function(cp) {
   }
   # The array or object at `i`: its string values, and their keys.
   read_container <- function(depth) {
-    if (depth > json_max_depth) malformed()
+    if (depth > json_max_depth) {
+      malformed()
+    }
     object <- cp[[i]] == 123L
     close <- if (object) 125L else 93L
     i <<- i + 1L
@@ -382,10 +409,14 @@ json_strings <- function(cp) {
       key <- NULL
       if (object) {
         skip_ws()
-        if (peek() != 34L) malformed()
+        if (peek() != 34L) {
+          malformed()
+        }
         key <- read_string()
         skip_ws()
-        if (peek() != 58L) malformed()
+        if (peek() != 58L) {
+          malformed()
+        }
         i <<- i + 1L
       }
       value <- read_value(depth)
@@ -405,10 +436,14 @@ json_strings <- function(cp) {
 
   skip_ws()
   top <- peek()
-  if (top != 91L && top != 123L) malformed()
+  if (top != 91L && top != 123L) {
+    malformed()
+  }
   out <- read_container(1L)
   skip_ws()
-  if (i <= n) malformed()
+  if (i <= n) {
+    malformed()
+  }
   if (!length(out$values)) {
     return(character())
   }
