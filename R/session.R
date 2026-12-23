@@ -68,6 +68,8 @@ spark_connect <- function(
   session_id <- as.character(unclass(session_id))
 
   metadata <- connection_metadata(u, headers)
+  credentials <- connection_credentials(u, metadata)
+  metadata <- metadata[tolower(names(metadata)) != "authorization"]
 
   con <- new.env(parent = emptyenv())
   con$url <- redact_url(url)
@@ -78,14 +80,17 @@ spark_connect <- function(
   con$client_type <- client_type(user_agent %||% u$user_agent)
   con$deadline <- deadline %||% 30
   con$transport <- getOption("zuspark.transport", grpc_transport)
-  # The channel holds the bearer token in its headers, so it is kept in the
-  # namespace's registry, not on the connection: a query or an error that
-  # is saved or sent to another process carries the connection, and with
-  # it only the key (#26).
+  # The channel holds the headers, which may carry credentials of their
+  # own, so it is kept in the namespace's registry, not on the connection:
+  # a query or an error that is saved or sent to another process carries
+  # the connection, and with it only the key (#26). The token itself goes
+  # to zugrpc as call credentials, which zugrpc keeps out of the channel
+  # (#163).
   con$channel_key <- new_uuid()
   channels[[con$channel_key]] <- zugrpc::grpc_channel(
     u$url,
     headers = if (length(metadata)) metadata,
+    credentials = credentials,
     keepalive = u$keepalive,
     max_message = u$max_message
   )
@@ -430,15 +435,49 @@ append_url_params <- function(url, params) {
   paste0(url, params_tail)
 }
 
-# The headers sent on every call: the string's unreserved parameters, then
-# `headers`, then the bearer token, as PySpark's access-token credentials
-# send it.
+# The headers sent on every call: the string's unreserved parameters,
+# then `headers`. The bearer token is not one of them: see
+# connection_credentials().
 connection_metadata <- function(u, headers = NULL) {
-  metadata <- check_header_text(c(u$headers, check_headers(headers)))
-  if (!is.null(u$token)) {
-    metadata[["authorization"]] <- paste("Bearer", u$token)
+  check_header_text(c(u$headers, check_headers(headers)))
+}
+
+# The token, as PySpark's access-token credentials send it, or an
+# `authorization` header of the caller's own, becomes zugrpc call
+# credentials: zugrpc refuses `authorization` in a channel's headers, which
+# are saved with the channel (#163). Like zugrpc, zuspark sends credentials
+# only over TLS or to the loopback host.
+connection_credentials <- function(u, metadata) {
+  is_auth <- tolower(names(metadata)) == "authorization"
+  if (!is.null(u$token) && any(is_auth)) {
+    url_abort(
+      "headers",
+      "Both `token` and an 'authorization' header are given: pass only one."
+    )
   }
-  metadata
+  if (sum(is_auth) > 1L) {
+    url_abort("headers", "Header 'authorization' is given more than once.")
+  }
+  value <- if (!is.null(u$token)) {
+    paste("Bearer", u$token)
+  } else if (any(is_auth)) {
+    unname(metadata[is_auth])
+  }
+  if (is.null(value)) {
+    return(NULL)
+  }
+  if (!u$tls && !u$host %in% c("localhost", "[::1]") &&
+    !grepl("^127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$", u$host)) {
+    url_abort(
+      "use_ssl",
+      "Credentials are sent only over TLS or to localhost: add 'use_ssl=true' to the connection string."
+    )
+  }
+  if (!is.null(u$token)) {
+    zugrpc::grpc_bearer_token(u$token)
+  } else {
+    zugrpc::grpc_call_credentials(function(method) c(authorization = value))
+  }
 }
 
 # A header gRPC can send: the name an HTTP token, the value printable

@@ -143,7 +143,7 @@ test_that("a token is sent as a bearer authorization header", {
   u <- parse_spark_url("sc://fixture.invalid/;token=secret;x-team=a")
   expect_identical(
     connection_metadata(u, c(`x-extra` = "b")),
-    c(`x-team` = "a", `x-extra` = "b", authorization = "Bearer secret")
+    c(`x-team` = "a", `x-extra` = "b")
   )
   expect_identical(connection_metadata(parse_spark_url("sc://h")), character())
 
@@ -151,6 +151,54 @@ test_that("a token is sent as a bearer authorization header", {
   con <- replay_connect("connect", url = "sc://fixture.invalid/;token=secret")
   expect_identical(con$endpoint, "https://fixture.invalid:15002")
   close_connection(con)
+})
+
+test_that("the token goes to zugrpc as call credentials, not channel headers (#163)", {
+  # What zugrpc puts on each call: the channel's headers, then what its
+  # credentials provide. The token must arrive there, and only there.
+  sent_metadata <- function(ch) {
+    c(ch$headers, zugrpc:::credentials_metadata(ch$credentials, "/m"))
+  }
+  connect_channel <- function(url, ...) {
+    local_replay("connect", env = parent.frame())
+    con <- replay_connect("connect", url = url, ..., env = parent.frame())
+    ch <- connection_channel(con)
+    list(con = con, ch = ch)
+  }
+
+  got <- connect_channel("sc://fixture.invalid/;token=secret;x-team=a")
+  expect_false("authorization" %in% names(got$ch$headers))
+  expect_s3_class(got$ch$credentials, "zugrpc_credentials")
+  expect_identical(
+    sent_metadata(got$ch),
+    c(`x-team` = "a", authorization = "Bearer secret")
+  )
+  close_connection(got$con)
+
+  # Without TLS only to localhost, as PySpark's local credentials.
+  got <- connect_channel("sc://localhost/;token=secret")
+  expect_identical(got$con$endpoint, "http://localhost:15002")
+  expect_identical(sent_metadata(got$ch)[["authorization"]], "Bearer secret")
+  close_connection(got$con)
+
+  # An authorization header of the caller's own is sent the same way.
+  got <- connect_channel(
+    "sc://fixture.invalid/;use_ssl=true",
+    headers = c(Authorization = "Basic abc")
+  )
+  expect_false("authorization" %in% names(got$ch$headers))
+  expect_identical(sent_metadata(got$ch), c(authorization = "Basic abc"))
+  close_connection(got$con)
+
+  # Two of them, or one in the clear to another host, is refused.
+  expect_error(
+    connect_channel("sc://fixture.invalid/;token=secret", headers = c(authorization = "Basic abc")),
+    class = "zuspark_url_error"
+  )
+  expect_error(
+    connect_channel("sc://fixture.invalid/;authorization=Basic%20abc"),
+    class = "zuspark_url_error"
+  )
 })
 
 test_that("`...` and arguments become parameters of the string", {
