@@ -686,6 +686,15 @@ the end let counts that were wrong per batch but right in sum through. A
 newer server's extra messages do not break a result. `metrics` and
 `observed_metrics` are kept on the query object for `summary()`.
 
+*2026-12-23 (#148):* each `ArrowBatch.data`, and a command's
+`local_relation.data` (§7.3), must be exactly one IPC stream. zuarrow
+stops at the first end-of-stream marker and ignores what follows, so
+zuspark walks the framing (continuation marker, metadata length, the
+`Message` table's `bodyLength`) to find that marker, about 25 µs a
+stream, and bytes after it, a second stream for one, are a
+`zuspark_protocol_error`. Framing the walk cannot parse is left to
+zuarrow to report. Reason: a second stream was dropped without a word.
+
 ### 7.6 The DuckDB hand-off
 
 `spark_fetch()` returns a `zuarrow` stream handle, which is a nanoarrow
@@ -910,6 +919,16 @@ missing table, tested against Spark 4.2.1, is status `INTERNAL` with
 `errorClass` `TABLE_OR_VIEW_NOT_FOUND` and `sqlState` `42P01`. These are
 the inputs §8's classes are built from; `errorId` is what
 `spark_error_details()` sends.
+
+*2026-12-23 (#148):* Spark's `ErrorInfo` is the first detail named
+`ErrorInfo` with domain `org.apache.spark`, wherever it is among the
+details. A status of any other shape (details that are not a list,
+metadata whose values are not single strings) still converts, to a
+`zuspark_rpc_error` without Spark's `ErrorInfo` and with `NA` for a
+field that is not a string. A `root_error_idx` or `cause_idx` outside
+the errors `FetchErrorDetails` sent is a `zuspark_protocol_error`.
+Reason: the status is the server's, and a conversion that failed hid
+the error it carried.
 
 ## 9. Testing
 

@@ -262,10 +262,8 @@ fetch_batches <- function(x) {
 # and spark_fetch() and spark_execute() checked none (#153).
 batch_rows <- function(batch) {
   claimed <- batch$row_count %||% 0
-  held <- nrow(arrow_call(zuarrow::arrow_read(
-    batch$data %||% raw(),
-    columns = integer()
-  )))
+  data <- check_one_stream(batch$data %||% raw())
+  held <- nrow(arrow_call(zuarrow::arrow_read(data, columns = integer())))
   if (claimed != held) {
     zuspark_abort(
       "zuspark_protocol_error",
@@ -287,7 +285,117 @@ read_command_rows <- function(data) {
   if (is.null(data) || !length(data)) {
     return(data.frame())
   }
-  arrow_call(zuarrow::arrow_read(data))
+  arrow_call(zuarrow::arrow_read(check_one_stream(data)))
+}
+
+# An ArrowBatch's data and a command's local relation are each one IPC
+# stream. zuarrow reads the first stream in its input and ignores what
+# follows its end-of-stream marker, so bytes there, a second stream for
+# one, are refused here (#148).
+check_one_stream <- function(data) {
+  used <- ipc_stream_length(data)
+  if (!is.na(used) && used < length(data)) {
+    zuspark_abort(
+      "zuspark_protocol_error",
+      sprintf(
+        "The server's Arrow data holds %.0f bytes after the end of its IPC stream.",
+        length(data) - used
+      )
+    )
+  }
+  data
+}
+
+# The bytes taken by the first IPC stream in `data`, from its framing
+# alone: each message is a 0xFFFFFFFF continuation marker (absent in the
+# pre-1.0 framing), the metadata's int32 length, the metadata, and the
+# body whose length the metadata's Message table holds; a length of zero
+# ends the stream. NA when the framing does not parse, for zuarrow to say
+# why.
+ipc_stream_length <- function(data) {
+  n <- length(data)
+  pos <- 0
+  repeat {
+    if (pos == n) {
+      return(pos)
+    }
+    if (pos + 4 > n) {
+      return(NA_real_)
+    }
+    len <- ipc_int32(data, pos)
+    pos <- pos + 4
+    if (len == -1) {
+      if (pos + 4 > n) {
+        return(NA_real_)
+      }
+      len <- ipc_int32(data, pos)
+      pos <- pos + 4
+    }
+    if (len == 0) {
+      return(pos)
+    }
+    if (len < 0 || len > n - pos) {
+      return(NA_real_)
+    }
+    body <- ipc_body_length(data, pos, len)
+    pos <- pos + len
+    if (is.na(body) || body > n - pos) {
+      return(NA_real_)
+    }
+    pos <- pos + body
+  }
+}
+
+# The bodyLength of the flatbuffer Message of `len` bytes at offset
+# `start`: field 3 of the root table, an int64, 0 when absent.
+ipc_body_length <- function(data, start, len) {
+  end <- start + len
+  if (len < 4) {
+    return(NA_real_)
+  }
+  table <- start + ipc_uint32(data, start)
+  if (table + 4 > end) {
+    return(NA_real_)
+  }
+  vtable <- table - ipc_int32(data, table)
+  if (vtable < start || vtable + 4 > end) {
+    return(NA_real_)
+  }
+  size <- ipc_uint16(data, vtable)
+  if (size < 4 || vtable + size > end) {
+    return(NA_real_)
+  }
+  if (size < 12) {
+    return(0)
+  }
+  field <- ipc_uint16(data, vtable + 10)
+  if (field == 0) {
+    return(0)
+  }
+  if (table + field + 8 > end) {
+    return(NA_real_)
+  }
+  low <- ipc_uint32(data, table + field)
+  high <- ipc_int32(data, table + field + 4)
+  if (high < 0 || high >= 2^21) {
+    return(NA_real_)
+  }
+  high * 2^32 + low
+}
+
+# Little-endian integers at a zero-based offset, as doubles, so that no
+# value becomes NA_integer_.
+ipc_uint16 <- function(data, at) {
+  sum(as.integer(data[at + 1:2]) * c(1, 256))
+}
+
+ipc_uint32 <- function(data, at) {
+  sum(as.integer(data[at + 1:4]) * c(1, 256, 65536, 16777216))
+}
+
+ipc_int32 <- function(data, at) {
+  x <- ipc_uint32(data, at)
+  if (x >= 2^31) x - 2^32 else x
 }
 
 # zuarrow's format, limit and codec errors are how it reports hostile

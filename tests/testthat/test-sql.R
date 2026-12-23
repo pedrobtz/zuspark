@@ -248,3 +248,48 @@ test_that("a SqlCommandResult holds a query's relation or a command's rows, noth
   expect_identical(q$relation$sql$query, query_sql())
   close_connection(con)
 })
+
+test_that("Arrow data holding more than one IPC stream is a protocol error (#148)", {
+  # A command's rows, a local relation, are one IPC stream; zuarrow reads
+  # the first stream of several and ignores the rest.
+  with_rows <- function(f) {
+    list(`3` = function(messages) {
+      edit_response(messages, which_response(messages, "sql_command_result"), function(x) {
+        x$sql_command_result$relation$local_relation$data <- f(x$sql_command_result$relation$local_relation$data)
+        x
+      })
+    })
+  }
+  other <- zuarrow::arrow_write(data.frame(x = 1:3), format = "stream")
+  refused <- list(
+    twice = function(d) c(d, d),
+    another_stream = function(d) c(d, other),
+    bytes_after_end = function(d) c(d, raw(8))
+  )
+  for (name in names(refused)) {
+    local_replay("sql-command", responses = with_rows(refused[[name]]))
+    con <- replay_connect("sql-command")
+    expect_error(spark_sql(con, "SHOW DATABASES"), class = "zuspark_protocol_error", label = name)
+    close_connection(con)
+  }
+  # One stream, with its end-of-stream marker or without, is read.
+  for (f in list(identity, function(d) head(d, -8L))) {
+    local_replay("sql-command", responses = with_rows(f))
+    con <- replay_connect("sql-command")
+    expect_identical(spark_sql(con, "SHOW DATABASES"), data.frame(namespace = "default"))
+    close_connection(con)
+  }
+
+  # The same holds for every ArrowBatch, whose row_count counts the first
+  # stream's rows only.
+  local_replay("sql-query", responses = list(`5` = function(messages) {
+    edit_batches(messages, function(batch) {
+      batch$data <- c(batch$data, batch$data)
+      batch
+    })
+  }))
+  con <- replay_connect("sql-query")
+  q <- spark_sql(con, query_sql())
+  expect_error(spark_collect(q), class = "zuspark_protocol_error")
+  close_connection(con)
+})

@@ -17,7 +17,7 @@ as_zuspark_error <- function(e, con = NULL) {
   if (inherits(e, "zuspark_error") || !inherits(e, "zugrpc_error")) {
     return(e)
   }
-  info <- e$details$details$ErrorInfo
+  info <- spark_error_info(e)
   status <- e$grpc_status %||% NA_character_
   if (inherits(e, "zugrpc_error_interrupt")) {
     # An R interrupt during a call that is not a stream read (a schema, a
@@ -26,10 +26,12 @@ as_zuspark_error <- function(e, con = NULL) {
     cnd_class <- "zuspark_interrupt_error"
     message <- "Interrupted: the call was cancelled."
     fields <- list(interrupted_ids = character(), operation_id = NA_character_)
-  } else if (!is.null(info) && identical(info$domain, "org.apache.spark")) {
-    meta <- info$metadata %||% character()
+  } else if (!is.null(info)) {
+    meta <- info$metadata
+    # Spark's metadata is a map of strings; anything else is NA (#148).
     meta_value <- function(key) {
-      if (key %in% names(meta)) meta[[key]] else NA_character_
+      i <- match(key, names(meta))
+      string_or_na(if (!is.na(i)) meta[[i]])
     }
     # A server that no longer holds the session, after a restart
     # (SESSION_CHANGED), a release or an unknown id (SESSION_CLOSED,
@@ -49,7 +51,7 @@ as_zuspark_error <- function(e, con = NULL) {
       message_parameters = parse_json_strings(meta_value("messageParameters")),
       classes = parse_json_strings(meta_value("classes")),
       error_id = meta_value("errorId"),
-      reason = info$reason %||% NA_character_
+      reason = string_or_na(info$reason)
     )
   } else {
     cnd_class <- "zuspark_rpc_error"
@@ -73,6 +75,29 @@ as_zuspark_error <- function(e, con = NULL) {
     cnd$con <- con
   }
   cnd
+}
+
+# Spark's ErrorInfo, domain org.apache.spark, among the status details of
+# zugrpc condition `e`, or NULL. Any detail may be of another type or
+# domain, Spark's need not be the first, and the status is the server's,
+# so its shape is checked before each `$` (#148).
+spark_error_info <- function(e) {
+  status <- e$details
+  details <- if (is.list(status)) status$details
+  if (!is.list(details)) {
+    return(NULL)
+  }
+  for (i in which(names(details) == "ErrorInfo")) {
+    info <- details[[i]]
+    if (is.list(info) && identical(info$domain, "org.apache.spark")) {
+      return(info)
+    }
+  }
+  NULL
+}
+
+string_or_na <- function(x) {
+  if (is.character(x) && length(x) == 1L) x else NA_character_
 }
 
 # Evaluates `expr`, raising any zugrpc condition as zuspark's.
@@ -154,7 +179,28 @@ spark_error_details <- function(err, con = err$con) {
       error_id = err$error_id
     )
   }
+  # root_error_idx and each cause_idx index `errors`; one that does not
+  # would make a phantom entry or a cause that points nowhere (#148).
+  n <- length(errors)
+  check_index <- function(i) {
+    if (
+      !is.numeric(i) || length(i) != 1L || is.na(i) ||
+        i < 0 || i >= n || i != trunc(i)
+    ) {
+      zuspark_abort(
+        "zuspark_protocol_error",
+        sprintf(
+          "The server's error details point at an error that is not among the %d it sent.",
+          n
+        )
+      )
+    }
+  }
   root <- response$root_error_idx %||% 0
+  check_index(root)
+  for (e in errors) {
+    if (!is.null(e$cause_idx)) check_index(e$cause_idx)
+  }
   error_order <- c(root, setdiff(seq_along(errors) - 1, root))
   lapply(errors[error_order + 1], function(e) error_detail(e, error_order))
 }

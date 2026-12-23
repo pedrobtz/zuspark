@@ -175,3 +175,113 @@ test_that("parse_json_strings() reads Spark's JSON as jsonlite does (#109)", {
   withr::local_options(OutDec = ",", scipen = -5, digits = 3)
   compare()
 })
+
+test_that("a status of any shape converts, and only Spark's ErrorInfo makes a sql error (#148)", {
+  status <- function(details) {
+    cnd <- grpc_status_condition("INTERNAL", "m")
+    cnd$details <- details
+    cnd
+  }
+  spark_info <- spark_status_condition()$details$details$ErrorInfo
+  rpc <- list(
+    atomic_status = "raw-string",
+    atomic_details = list(code = 13L, message = "m", details = "x"),
+    atomic_info = list(code = 13L, message = "m", details = list(ErrorInfo = "x")),
+    domain_not_a_string = list(details = list(ErrorInfo = list(domain = list("org.apache.spark"))))
+  )
+  for (name in names(rpc)) {
+    cnd <- tryCatch(as_zuspark_error(status(rpc[[name]])), error = identity)
+    expect_s3_class(cnd, "zuspark_rpc_error")
+    expect_s3_class(cnd, "zugrpc_error_internal")
+    expect_identical(cnd$grpc_status, "INTERNAL", label = name)
+  }
+
+  # Metadata that is not Spark's map of strings gives NA, not a crash.
+  odd <- list(
+    as_list = list(errorClass = "A", sqlState = 1, errorId = list("x"), messageParameters = NULL),
+    as_number = 1,
+    absent = NULL
+  )
+  for (name in names(odd)) {
+    info <- spark_info
+    info["metadata"] <- list(odd[[name]])
+    info["reason"] <- list(if (name == "as_list") 1)
+    cnd <- tryCatch(as_zuspark_error(status(list(message = "m", details = list(ErrorInfo = info)))), error = identity)
+    expect_s3_class(cnd, "zuspark_sql_error")
+    expect_identical(cnd$error_class, if (name == "as_list") "A" else NA_character_, label = name)
+    expect_identical(cnd$sql_state, NA_character_, label = name)
+    expect_identical(cnd$error_id, NA_character_, label = name)
+    expect_identical(cnd$message_parameters, character(), label = name)
+    expect_identical(cnd$classes, character(), label = name)
+    expect_identical(cnd$reason, NA_character_, label = name)
+  }
+})
+
+test_that("Spark's ErrorInfo is found among all the details (#148)", {
+  cnd <- spark_status_condition()
+  spark_info <- cnd$details$details$ErrorInfo
+  other <- list(reason = "r", domain = "com.other", metadata = c(errorClass = "OTHER"))
+  orders <- list(
+    second = list(ErrorInfo = other, ErrorInfo = spark_info),
+    after_debug = list(DebugInfo = list(detail = "x"), ErrorInfo = spark_info),
+    after_unknown = list(`x.y.Z` = list(type_url = "x/x.y.Z", value = as.raw(1)), ErrorInfo = other, ErrorInfo = spark_info)
+  )
+  for (name in names(orders)) {
+    cnd$details$details <- orders[[name]]
+    err <- as_zuspark_error(cnd)
+    expect_s3_class(err, "zuspark_sql_error")
+    expect_identical(err$error_class, "TABLE_OR_VIEW_NOT_FOUND", label = name)
+    expect_identical(err$message_parameters, c(relationName = "`no_such_table`"), label = name)
+  }
+  cnd$details$details <- list(ErrorInfo = other)
+  expect_s3_class(as_zuspark_error(cnd), "zuspark_rpc_error")
+})
+
+test_that("error details whose root or cause is out of range are a protocol error (#148)", {
+  recorded <- decode_fixture("error-details", 5)
+  one <- recorded$errors[[1]]
+  answer <- function(root, causes) {
+    errors <- lapply(seq_along(causes), function(i) {
+      e <- one
+      e$message <- sprintf("error %d", i - 1L)
+      e$cause_idx <- causes[[i]]
+      e
+    })
+    encode_response(
+      list(
+        session_id = recorded$session_id,
+        server_side_session_id = recorded$server_side_session_id,
+        root_error_idx = root,
+        errors = errors
+      ),
+      "FetchErrorDetails"
+    )
+  }
+  details_of <- function(response) {
+    local_replay("error-details", responses = list(
+      `3` = function(messages) {
+        list(spark_status_condition(error_id = decode_fixture("error-details", 5, "request")$error_id))
+      },
+      `5` = response
+    ))
+    con <- replay_connect("error-details")
+    withr::defer(close_connection(con))
+    err <- tryCatch(spark_sql(con, "SELECT * FROM no_such_table"), error = identity)
+    tryCatch(spark_error_details(err), error = identity)
+  }
+
+  # In range: the root first, and each cause an index into the list.
+  got <- details_of(answer(2, list(NULL, 0, 1)))
+  expect_identical(vapply(got, `[[`, "", "message"), c("error 2", "error 0", "error 1"))
+  expect_identical(vapply(got, `[[`, 1L, "cause"), c(3L, NA, 2L))
+
+  bad <- list(
+    root_past_end = answer(2, list(1, NULL)),
+    root_negative = answer(-1, list(1, NULL)),
+    cause_past_end = answer(0, list(2, NULL)),
+    cause_negative = answer(0, list(-1, NULL))
+  )
+  for (name in names(bad)) {
+    expect_s3_class(details_of(bad[[name]]), "zuspark_protocol_error")
+  }
+})
