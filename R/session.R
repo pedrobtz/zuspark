@@ -58,11 +58,16 @@ spark_connect <- function(
   }
   check_text_arg(user_id, "user_id")
   check_text_arg(user_agent, "user_agent")
+  # Sent in every request, as UTF-8 (#133).
+  if (!is.null(user_id)) user_id <- utf8_text(user_id, "`user_id`", "zuspark_url_error", "user_id")
+  if (!is.null(user_agent)) user_agent <- utf8_text(user_agent, "`user_agent`", "zuspark_url_error", "user_agent")
   check_deadline(deadline)
+  url <- utf8_text(url, "The connection string", "zuspark_url_error", "url")
   url <- append_url_params(url, list(...))
   u <- parse_spark_url(url)
 
-  user_id <- user_id %||% u$user_id %||% default_user_id()
+  user_id <- user_id %||% u$user_id %||%
+    utf8_text(default_user_id(), "The user name", "zuspark_url_error", "user_id")
   session_id <- session_id %||% u$session_id %||% new_uuid()
   check_session_id(session_id)
   # A classed id, such as zuid's uuid, would never be identical() to the
@@ -359,7 +364,10 @@ check_open <- function(con) {
 # to 2048 characters once percent-encoded.
 client_type <- function(user_agent = NULL) {
   if (is.null(user_agent)) {
-    user_agent <- Sys.getenv("SPARK_CONNECT_USER_AGENT", "zuspark")
+    user_agent <- utf8_text(
+      Sys.getenv("SPARK_CONNECT_USER_AGENT", "zuspark"),
+      "SPARK_CONNECT_USER_AGENT", "zuspark_url_error", "user_agent"
+    )
   }
   encoded <- nchar(utils::URLencode(user_agent, reserved = TRUE))
   if (encoded > 2048L) {
@@ -434,6 +442,8 @@ append_url_params <- function(url, params) {
     },
     character(1)
   )
+  # Percent-encoded as UTF-8, as the parser decodes them (#133).
+  values <- utf8_text(values, "A parameter in `...`", "zuspark_url_error", "parameter")
   params_tail <- paste0(
     ";",
     keys,

@@ -472,7 +472,14 @@ with no space at either end; the host a name of letters, digits, `.`,
 `_` and `-`, or an IPv6 address in brackets without a zone id (Python's
 parser takes any text there); and a header name letters, digits, `_`,
 `.` or `-`, given once in any case, neither a `-bin` name nor one gRPC or
-HTTP/2 reserves, with a printable ASCII value.
+HTTP/2 reserves, with a printable ASCII value. *2026-12-23 (#133):* text is
+sent as UTF-8 in any locale: a string marked latin1 is converted, a
+percent-escape must decode to UTF-8 (Python's `unquote()` would put
+U+FFFD in its place; zuspark refuses it, part `parameter`), and native
+bytes the locale can't read, such as non-ASCII in the C locale, are
+refused as a `zuspark_error` rather than escaped as `<e9>`; zuproto's
+encoder error, for whatever text still reaches it, becomes a
+`zuspark_error` with zuproto's condition as `parent`.
 
 ### 7.2 Sessions
 

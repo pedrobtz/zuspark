@@ -452,3 +452,27 @@ test_that("the value matrix becomes the same literals, in a hostile session too 
   withr::local_locale(c(LC_COLLATE = "C", LC_CTYPE = "C", LC_TIME = "C"))
   check_literal_matrix()
 })
+
+test_that("latin1 text is quoted as UTF-8 outside a UTF-8 locale (#133)", {
+  withr::local_locale(c(LC_CTYPE = "C"))
+  for (tail in c("", "'s")) {
+    latin1 <- paste0("caf\xe9", tail)
+    Encoding(latin1) <- "latin1"
+    utf8 <- paste0("caf\u00e9", tail)
+    escaped <- paste0("caf\u00e9", sub("'", "\\\\'", tail))
+    for (x in list(latin1, utf8)) {
+      quoted <- spark_quote_string(x)
+      expect_identical(charToRaw(quoted), charToRaw(enc2utf8(paste0("'", escaped, "'"))))
+      expect_identical(Encoding(quoted), "UTF-8")
+      expect_identical(charToRaw(spark_quote_identifier(x)), charToRaw(enc2utf8(paste0("`", utf8, "`"))))
+      expect_identical(
+        charToRaw(spark_literals(factor(x))),
+        charToRaw(enc2utf8(paste0("CAST('", escaped, "' AS STRING)")))
+      )
+    }
+  }
+  # Bytes this locale can't read are refused rather than quoted as <c3>.
+  native <- rawToChar(as.raw(c(0x63, 0xc3, 0xa9)))
+  expect_error(spark_quote_string(native), class = "zuspark_error")
+  expect_error(spark_quote_identifier(native), class = "zuspark_error")
+})

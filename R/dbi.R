@@ -90,6 +90,7 @@ spark_quote_identifier <- function(x) {
   if (anyNA(x)) {
     zuspark_abort("zuspark_error", "An identifier can't be NA.")
   }
+  x <- utf8_text(x, "An identifier")
   if (any(grepl("${", x, fixed = TRUE))) {
     zuspark_abort(
       "zuspark_error",
@@ -102,6 +103,7 @@ spark_quote_string <- function(x) {
   if (!length(x)) {
     return(character())
   }
+  x <- utf8_text(x, "A string")
   text <- gsub("\\", "\\\\", x, fixed = TRUE)
   text <- gsub("'", "\\'", text, fixed = TRUE)
   text <- gsub("$", "\\u0024", text, fixed = TRUE)

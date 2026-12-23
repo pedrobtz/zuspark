@@ -566,3 +566,54 @@ test_that("allow_reconnect must be TRUE or FALSE", {
   }
   expect_true(spark_disconnect(con))
 })
+
+test_that("non-ASCII ids reach the server as UTF-8 outside a UTF-8 locale, or are refused (#133)", {
+  # Sys.setlocale() in the test process gives the same bytes as a child
+  # started with LC_ALL=C: R reads its native encoding from LC_CTYPE.
+  withr::local_locale(c(LC_CTYPE = "C"))
+  utf8 <- "zo\u00eb"
+  latin1 <- "zo\xeb"
+  Encoding(latin1) <- "latin1"
+  want <- as.raw(c(0x7a, 0x6f, 0xc3, 0xab))
+  sent <- function(...) {
+    calls <- local_replay("connect")
+    con <- spark_connect(..., session_id = fixture_session_id("connect"))
+    close_connection(con)
+    calls$requests[[1]]
+  }
+  for (req in list(
+    sent("sc://fixture.invalid/;user_id=zo%C3%AB"),
+    sent("sc://fixture.invalid/;user_id=zo\u00eb"),
+    sent("sc://fixture.invalid", user_id = utf8),
+    sent("sc://fixture.invalid", user_id = latin1),
+    sent("sc://fixture.invalid", user_id = "u", user_agent = latin1)
+  )) {
+    id <- if (req$user_context$user_id == "u") sub(" .*$", "", req$client_type) else req$user_context$user_id
+    expect_identical(charToRaw(id), want)
+  }
+  expect_identical(append_url_params("sc://h", list(a = latin1)), "sc://h/;a=zo%C3%AB")
+
+  # Bytes R can't read in this locale, or a percent-escape that is not
+  # UTF-8, are zuspark errors, not zuproto's.
+  native <- rawToChar(want)
+  for (args in list(
+    list("sc://fixture.invalid", user_id = native),
+    list("sc://fixture.invalid", user_agent = native),
+    list(paste0("sc://fixture.invalid/;user_id=", native)),
+    list("sc://fixture.invalid/;user_id=zo%EB")
+  )) {
+    err <- condition_of(do.call(sent, args))
+    expect_s3_class(err, "zuspark_error")
+    expect_false(inherits(err, "zuproto_error"))
+  }
+})
+
+test_that("a request zuproto can't encode is a zuspark_error (#133)", {
+  withr::local_locale(c(LC_CTYPE = "C"))
+  local_replay("session")
+  con <- replay_connect("session")
+  err <- condition_of(spark_config(con, rawToChar(as.raw(c(0x7a, 0xc3, 0xab)))))
+  expect_s3_class(err, "zuspark_error")
+  expect_s3_class(err$parent, "zuproto_error")
+  close_connection(con)
+})

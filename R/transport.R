@@ -19,8 +19,7 @@ spark_rpc <- function(
   response_type,
   deadline = con$deadline
 ) {
-  pool <- spark_pool()
-  bytes <- zuproto::proto_encode(request, request_type, pool)
+  bytes <- encode_request(request, request_type)
   # Bound when the connection was made, so a finalizer that runs later
   # uses the same transport.
   response <- with_zuspark_errors(
@@ -41,7 +40,7 @@ spark_stream <- function(
   response_type,
   deadline = NULL
 ) {
-  bytes <- zuproto::proto_encode(request, request_type, spark_pool())
+  bytes <- encode_request(request, request_type)
   stream <- with_zuspark_errors(
     con$transport(con, method, bytes, deadline, streaming = TRUE),
     con
@@ -54,6 +53,26 @@ spark_stream <- function(
       if (is.null(message)) NULL else decode_response(message, response_type)
     },
     cancel = stream$cancel
+  )
+}
+
+# zuproto refuses text it can't write as UTF-8, such as bytes the C
+# locale can't read, with its own class; that is a zuspark_error here,
+# with zuproto's condition as `parent` (#133).
+encode_request <- function(request, type) {
+  tryCatch(
+    zuproto::proto_encode(request, type, spark_pool()),
+    zuproto_error = function(e) {
+      zuspark_abort(
+        "zuspark_error",
+        sprintf(
+          "The %s can't be encoded: %s",
+          sub("^spark\\.connect\\.", "", type),
+          conditionMessage(e)
+        ),
+        parent = e
+      )
+    }
   )
 }
 

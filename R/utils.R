@@ -37,6 +37,35 @@ scalar_text <- function(v) {
   NULL
 }
 
+# Text as UTF-8, for a request or for SQL that is built with paste() and
+# gsub(): those translate a latin1 string to the native encoding, which
+# outside a UTF-8 locale writes \xe9 as "<e9>" (#133). Strings marked
+# latin1 or UTF-8 convert exactly; native ones are converted from the
+# locale's encoding, and refused when it can't read them, as non-ASCII
+# bytes in the C locale, rather than escaped. `class` and `part` are those
+# of the error.
+utf8_text <- function(x, what, class = "zuspark_error", part = NULL) {
+  enc <- Encoding(x)
+  native <- enc == "unknown" & !is.na(x) & grepl("[\\x80-\\xff]", x, perl = TRUE, useBytes = TRUE)
+  out <- enc2utf8(x)
+  if (any(native)) {
+    out[native] <- iconv(x[native], "", "UTF-8")
+    Encoding(out) <- ifelse(native, "UTF-8", Encoding(out))
+  }
+  if (any(native & is.na(out)) || any(enc == "bytes")) {
+    zuspark_abort(
+      class,
+      sprintf(
+        "%s has bytes the native encoding (%s) can't read: mark it with Encoding(), or use a UTF-8 locale.",
+        what,
+        l10n_info()$codeset %||% "unknown"
+      ),
+      part = part
+    )
+  }
+  out
+}
+
 # Doubles as the shortest plain digits that read back as each: 15, 16 or
 # 17 significant digits, never an exponent, and "." whatever OutDec says,
 # since sprintf() does not consult it (#104). Whether fewer digits read

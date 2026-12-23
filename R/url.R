@@ -34,6 +34,7 @@ parse_spark_url <- function(url) {
   if (!is_string(url, empty_ok = TRUE)) {
     url_abort("url", "The connection string must be a single string.")
   }
+  url <- utf8_text(url, "The connection string", "zuspark_url_error", "url")
   if (substr(url, 1L, 5L) != "sc://") {
     url_abort(
       "scheme",
@@ -133,7 +134,17 @@ url_decode <- function(key, value) {
       )
     )
   }
-  utils::URLdecode(value)
+  # URLdecode() returns bytes marked as native; they are meant as UTF-8,
+  # as Python's unquote() reads them (#133).
+  value <- utils::URLdecode(value)
+  if (!validUTF8(value)) {
+    url_abort(
+      "parameter",
+      sprintf("Parameter '%s' has percent-escapes that are not UTF-8.", key)
+    )
+  }
+  Encoding(value) <- "UTF-8"
+  value
 }
 
 parse_authority <- function(authority, url) {
