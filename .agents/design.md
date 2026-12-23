@@ -377,7 +377,12 @@ both and is `arrow_to_r(spark_fetch(x), to, lossy)` (D6).
 `spark_execute()` returns the number of rows the statement produced,
 invisibly; a query's metrics, observed metrics, row count, reattaches
 and skipped responses of its last run are kept on the `zuspark_query`,
-which is an environment for that reason. A command answers with a
+which is an environment for that reason. *2026-12-23 (#145):* the last
+run is the last one that completed. A run forgets the one before it as
+it starts, so a run that fails, by a server error, an interrupt or a
+protocol error, leaves the query as if never run, rather than with an
+older run's figures; a conversion error after a completed run keeps it,
+because `dbFetch()`'s retry of an empty result reads its row count. A command answers with a
 `local_relation` whose `data` is one IPC stream, a schema-only one when
 the command has no output; an empty query result is one batch of zero
 rows that still carries the schema (both checked on 4.2.1).

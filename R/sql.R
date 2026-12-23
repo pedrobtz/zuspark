@@ -122,6 +122,7 @@ spark_collect <- function(x, lossy = "error", to = NULL) {
     lossy = lossy
   ))
   if (nrow(df) != fetched$rows) {
+    forget_run(x)
     zuspark_abort(
       "zuspark_protocol_error",
       sprintf(
@@ -191,14 +192,22 @@ new_query <- function(con, sql, relation) {
   x$con <- con
   x$sql <- sql
   x$relation <- relation
+  x$operation_id <- NULL
+  forget_run(x)
+  class(x) <- "zuspark_query"
+  x
+}
+
+# What a query keeps of its last run, before it has one. A run forgets the
+# one before it as it starts, so that one that fails leaves nothing of an
+# older run to be read as its own (#145).
+forget_run <- function(x) {
   x$rows <- NULL
   x$metrics <- NULL
   x$observed_metrics <- list()
   x$skipped <- 0L
   x$reattaches <- 0L
-  x$operation_id <- NULL
-  class(x) <- "zuspark_query"
-  x
+  invisible(x)
 }
 
 # Executes the query's relation and collects its ArrowBatch payloads, each
@@ -207,6 +216,7 @@ new_query <- function(con, sql, relation) {
 # batch's own rows.
 fetch_batches <- function(x) {
   check_open(x$con)
+  forget_run(x)
   batches <- vector("list", 16L)
   n <- 0L
   rows <- 0
@@ -242,17 +252,19 @@ fetch_batches <- function(x) {
     on_response = keep_batch,
     on_operation = keep_operation
   )
-  x$rows <- rows
-  x$metrics <- run$metrics
-  x$observed_metrics <- run$observed_metrics
-  x$skipped <- run$skipped
-  x$reattaches <- run$reattaches
   if (n == 0L) {
     zuspark_abort(
       "zuspark_protocol_error",
       "The server finished the query without sending a batch, not even its schema."
     )
   }
+  # Kept only for a run that completed. Converting its rows can still fail
+  # (a lossy column), and dbFetch() reads `rows` to retry.
+  x$rows <- rows
+  x$metrics <- run$metrics
+  x$observed_metrics <- run$observed_metrics
+  x$skipped <- run$skipped
+  x$reattaches <- run$reattaches
   list(batches = batches[seq_len(n)], rows = rows)
 }
 

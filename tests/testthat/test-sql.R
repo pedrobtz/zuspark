@@ -293,3 +293,48 @@ test_that("Arrow data holding more than one IPC stream is a protocol error (#148
   expect_error(spark_collect(q), class = "zuspark_protocol_error")
   close_connection(con)
 })
+
+test_that("a re-run that fails leaves no rows or metrics of the run before it (#145)", {
+  answer <- "rows"
+  local_fake_spark(
+    rows = function(sql) data.frame(a = 1:3),
+    hooks = list(ExecutePlan = function(request, default) {
+      messages <- default()
+      if (is.null(request$plan$root)) {
+        return(messages)
+      }
+      switch(
+        answer,
+        rows = edit_response(messages, 1L, function(x) {
+          x$metrics <- list(metrics = list(list(name = "LocalTableScan", plan_id = 1)))
+          x$observed_metrics <- list(list(name = "rows_seen"))
+          x
+        }),
+        error = list(spark_status_condition()),
+        # The end of the run, with no batch before it.
+        empty = messages[2L]
+      )
+    })
+  )
+  con <- fake_connect()
+  q <- spark_sql(con, "SELECT a FROM t")
+  failed <- c(error = "zuspark_sql_error", empty = "zuspark_protocol_error")
+  for (how in names(failed)) {
+    for (verb in c("spark_collect", "spark_fetch")) {
+      answer <- "rows"
+      expect_identical(spark_collect(q), data.frame(a = 1:3))
+      expect_identical(q$rows, 3)
+      expect_false(is.null(q$metrics))
+      expect_length(q$observed_metrics, 1L)
+
+      answer <- how
+      expect_error(match.fun(verb)(q), class = failed[[how]])
+      expect_null(q$rows)
+      expect_null(q$metrics)
+      expect_identical(q$observed_metrics, list())
+      expect_identical(q$skipped, 0L)
+      expect_identical(q$reattaches, 0L)
+      expect_output(print(q), "not run yet", fixed = TRUE)
+    }
+  }
+})
