@@ -29,6 +29,11 @@ unless \code{lossy} says otherwise. Pass \code{lossy} to \code{dbGetQuery()} or
 have \code{DECIMAL} or \code{BIGINT} columns. \code{dbFetch(res, n)} returns the rows in
 chunks, but reads the whole result from the server on its first call.
 
+One result is open at a time. A \code{dbSendQuery()} or \code{dbSendStatement()}
+that runs closes the open result, with a warning; one that fails
+leaves it open. \code{dbDisconnect()} closes it too, with a warning, and a
+result is invalid once its session is released.
+
 \code{dbWriteTable()}, \code{dbAppendTable()} and \code{copy_to()} send the rows as SQL
 literals, which suits small tables: they warn above
 \code{getOption("zuspark.write_warn_rows", 10000)} rows. A temporary table is

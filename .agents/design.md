@@ -1106,6 +1106,21 @@ any of them.
   losing the sign of -0; a double cast to a DECIMAL `field.types` is
   written as the shortest plain digits (15 to 17 significant) that read
   back as it, so that 0.1 is stored as 0.1, not 0.10000000000000001.
+  *Decided 2026-12-23 (#140, #146):* one DBI result is open per
+  connection, marked by a ticket (a flag the result holds too) in the
+  connection's registry state, never on the connection, because the
+  connection is saved with every query and error of it and would carry
+  the result's rows; a result drops its rows once all are fetched or it
+  is cleared. A `dbSendQuery()` or `dbSendStatement()` closes the open
+  result, with a warning, only once its own statement has run, because
+  a statement that fails, or a closed connection, should leave it as it
+  was. `dbDisconnect()` closes it with a warning, as DBItest asks, and
+  a result of a released session is invalid however it was released.
+  `dbGetQuery()` goes through `dbSendQuery()`, so it closes one too;
+  `dbExecute()`, the catalogue calls (`dbListTables()`,
+  `dbExistsTable()`, `dbListFields()`) and the `spark_*()` verbs make no
+  result and leave an open one open, because the rule emulates DBI's and
+  Spark Connect has no cursor they could disturb.
 - **D6 (C).** Results are `zuarrow` handles first and data frames
   second; `spark_collect()` is `arrow_to_r()` over `spark_fetch()`.
 - **D7 (C).** Server floor 3.5.0. Spark 3.4 lacks `Interrupt` and

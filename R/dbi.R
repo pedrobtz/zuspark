@@ -26,6 +26,11 @@
 #' have `DECIMAL` or `BIGINT` columns. `dbFetch(res, n)` returns the rows in
 #' chunks, but reads the whole result from the server on its first call.
 #'
+#' One result is open at a time. A `dbSendQuery()` or `dbSendStatement()`
+#' that runs closes the open result, with a warning; one that fails
+#' leaves it open. `dbDisconnect()` closes it too, with a warning, and a
+#' result is invalid once its session is released.
+#'
 #' `dbWriteTable()`, `dbAppendTable()` and `copy_to()` send the rows as SQL
 #' literals, which suits small tables: they warn above
 #' `getOption("zuspark.write_warn_rows", 10000)` rows. A temporary table is
@@ -338,6 +343,12 @@ define_dbi <- function(ns) {
       warning("The connection is already disconnected.", call. = FALSE)
       return(invisible(TRUE))
     }
+    # DBI: a result not cleared is a warning when its connection closes.
+    # It is invalid from here on, as is any result of a released session.
+    close_open_result(
+      connection_state(conn@con),
+      "Closing the open result of this connection: clear results with `dbClearResult()`."
+    )
     invisible(spark_disconnect(conn@con, ...))
   })
   setMethod(DBI::dbIsValid, "ZusparkConnection", function(dbObj, ...) {
@@ -367,38 +378,57 @@ define_dbi <- function(ns) {
     DBI::SQL(spark_literals(x))
   })
 
-  new_result <- function(conn, statement, lossy) {
-    con <- conn@con
-    # DBI allows one open result per connection: the stale one is closed.
-    if (!is.null(con$dbi_result) && !con$dbi_result$cleared) {
-      warning("Closing the open result of this connection.", call. = FALSE)
-      con$dbi_result$cleared <- TRUE
-    }
+  # DBI allows one open result per connection. The open one is marked by a
+  # ticket, an environment with a `cleared` flag that the result holds
+  # too, kept in the connection's state in the registry: shared by the
+  # connection's copies, and never saved with the connection, a query or
+  # an error of it, as the result and its rows would be (#140). A stale
+  # result is closed only once the new query has run, so that a query
+  # that fails, or a connection that is closed, leaves it open (#146).
+  open_result <- function(conn, statement, lossy, x, data, is_statement = FALSE) {
+    shared <- connection_state(conn@con)
+    close_open_result(shared, "Closing the open result of this connection.")
+    ticket <- new.env(parent = emptyenv())
+    ticket$cleared <- FALSE
+    shared$dbi_result <- ticket
     state <- new.env(parent = emptyenv())
     state$conn <- conn
+    state$ticket <- ticket
     state$statement <- statement
     state$lossy <- dbi_lossy(lossy)
     state$fetched <- 0L
-    state$cleared <- FALSE
-    state$is_statement <- FALSE
-    con$dbi_result <- state
-    state
+    state$is_statement <- is_statement
+    # A query's rows are read on the first dbFetch(); a command's came
+    # with it.
+    state$x <- if (inherits(x, "zuspark_query")) x
+    if (!is.null(data)) {
+      keep_rows(state, data)
+    }
+    methods::new("ZusparkResult", state = state)
+  }
+  close_open_result <- function(shared, why) {
+    open <- shared$dbi_result
+    if (!is.null(open) && !open$cleared) {
+      warning(why, call. = FALSE)
+      open$cleared <- TRUE
+    }
+    invisible()
+  }
+  # The rows not fetched yet. Once all are, only their columns are kept,
+  # with no rows, so that a result kept after its end holds none.
+  keep_rows <- function(state, data) {
+    state$total <- nrow(data)
+    state$data <- if (state$fetched >= state$total) data[0L, , drop = FALSE] else data
   }
   setMethod(DBI::dbSendQuery, c("ZusparkConnection", "character"), function(conn, statement, ..., lossy = NULL) {
     check_no_params(...)
-    state <- new_result(conn, statement, lossy)
-    state$x <- spark_sql(conn@con, statement)
-    state$data <- if (is.data.frame(state$x)) state$x else NULL
-    methods::new("ZusparkResult", state = state)
+    x <- spark_sql(conn@con, statement)
+    open_result(conn, statement, lossy, x, if (is.data.frame(x)) x)
   })
   setMethod(DBI::dbSendStatement, c("ZusparkConnection", "character"), function(conn, statement, ...) {
     check_no_params(...)
-    state <- new_result(conn, statement, NULL)
     spark_execute(conn@con, statement)
-    state$x <- NULL
-    state$data <- data.frame()
-    state$is_statement <- TRUE
-    methods::new("ZusparkResult", state = state)
+    open_result(conn, statement, NULL, NULL, data.frame(), is_statement = TRUE)
   })
   setMethod(DBI::dbExecute, c("ZusparkConnection", "character"), function(conn, statement, ...) {
     check_no_params(...)
@@ -409,8 +439,11 @@ define_dbi <- function(ns) {
 
   valid_state <- function(res) {
     state <- res@state
-    if (state$cleared) {
+    if (state$ticket$cleared) {
       zuspark_abort("zuspark_error", "This result was cleared.")
+    }
+    if (is_released(state$conn@con)) {
+      zuspark_abort("zuspark_error", "This result's connection was disconnected.")
     }
     state
   }
@@ -423,37 +456,43 @@ define_dbi <- function(ns) {
     if (state$is_statement) {
       warning("A statement has no rows to fetch.", call. = FALSE)
     }
-    if (is.null(state$data)) {
+    if (is.null(state$total)) {
       x <- state$x
-      state$data <- tryCatch(
+      keep_rows(state, tryCatch(
         spark_collect(x, lossy = state$lossy),
         # No rows, nothing to lose: dbplyr reads a table's columns this
         # way (WHERE 0 = 1), and a DECIMAL column must not stop it.
         zuarrow_lossy_error = function(e) {
           if (identical(x$rows, 0)) spark_collect(x, lossy = "allow") else stop(e)
         }
-      )
+      ))
     }
-    total <- nrow(state$data)
     from <- state$fetched
-    take <- if (n < 0 || is.infinite(n)) total - from else min(n, total - from)
+    left <- state$total - from
+    take <- if (n < 0 || is.infinite(n)) left else min(n, left)
     rows <- state$data[from + seq_len(take), , drop = FALSE]
     rownames(rows) <- NULL
     state$fetched <- from + take
+    keep_rows(state, state$data)
     rows
   })
   setMethod(DBI::dbHasCompleted, "ZusparkResult", function(res, ...) {
     state <- valid_state(res)
-    state$is_statement || (!is.null(state$data) && state$fetched >= nrow(state$data))
+    state$is_statement || (!is.null(state$total) && state$fetched >= state$total)
   })
   setMethod(DBI::dbClearResult, "ZusparkResult", function(res, ...) {
-    if (res@state$cleared) {
+    state <- res@state
+    if (state$ticket$cleared) {
       warning("This result was already cleared.", call. = FALSE)
     }
-    res@state$cleared <- TRUE
+    state$ticket$cleared <- TRUE
+    state$data <- NULL
+    state$x <- NULL
     invisible(TRUE)
   })
-  setMethod(DBI::dbIsValid, "ZusparkResult", function(dbObj, ...) !dbObj@state$cleared)
+  setMethod(DBI::dbIsValid, "ZusparkResult", function(dbObj, ...) {
+    !dbObj@state$ticket$cleared && !is_released(dbObj@state$conn@con)
+  })
   setMethod(DBI::dbGetStatement, "ZusparkResult", function(res, ...) valid_state(res)$statement)
   setMethod(DBI::dbGetRowCount, "ZusparkResult", function(res, ...) as.integer(valid_state(res)$fetched))
   setMethod(DBI::dbGetRowsAffected, "ZusparkResult", function(res, ...) {

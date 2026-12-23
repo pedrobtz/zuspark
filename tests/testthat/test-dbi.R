@@ -476,3 +476,93 @@ test_that("latin1 text is quoted as UTF-8 outside a UTF-8 locale (#133)", {
   expect_error(spark_quote_string(native), class = "zuspark_error")
   expect_error(spark_quote_identifier(native), class = "zuspark_error")
 })
+
+test_that("a DBI result's rows are not kept on the connection, so saved queries and errors don't carry them (#140)", {
+  skip_if_not_installed("DBI")
+  marker <- "zuspark-row-marker-5e2b"
+  local_fake_spark(rows = function(sql) data.frame(id = 1:3, s = marker))
+  d <- DBI::dbConnect(spark_driver(), con = fake_connect())
+  # Saved as a query or an error of the connection is: without the
+  # transport binding, the fake's closure, which reaches this test's
+  # `marker` (in use it is zuspark's own function).
+  holds_rows <- function(x) {
+    fake <- d@con$transport
+    d@con$transport <- NULL
+    on.exit(d@con$transport <- fake)
+    length(grepRaw(marker, serialize(x, NULL), fixed = TRUE)) > 0L
+  }
+  q <- spark_sql(d, "SELECT 1 AS a")
+  err <- as_zuspark_error(spark_status_condition(), d@con)
+  expect_identical(err$con, d@con)
+
+  expect_identical(DBI::dbGetQuery(d, "SELECT id, s FROM t")$s, rep(marker, 3L))
+  expect_false(holds_rows(q))
+  expect_false(holds_rows(err))
+
+  # An open result, part fetched, then fetched to the end, then cleared:
+  # the connection never holds its rows, and the result drops them once
+  # they are all fetched.
+  res <- DBI::dbSendQuery(d, "SELECT id, s FROM t")
+  expect_identical(DBI::dbFetch(res, n = 1)$s, marker)
+  expect_false(holds_rows(q))
+  expect_false(holds_rows(err))
+  expect_identical(DBI::dbFetch(res)$s, rep(marker, 2L))
+  expect_true(DBI::dbHasCompleted(res))
+  expect_false(holds_rows(res))
+  expect_identical(DBI::dbFetch(res), data.frame(id = integer(), s = character()))
+  DBI::dbClearResult(res)
+  expect_false(holds_rows(q))
+  expect_false(holds_rows(res))
+})
+
+test_that("disconnecting closes an open DBI result, and dbDisconnect() warns of it (#146)", {
+  skip_if_not_installed("DBI")
+  local_fake_spark()
+  d <- DBI::dbConnect(spark_driver(), con = fake_connect())
+  res <- DBI::dbSendQuery(d, "SELECT 1 AS a")
+  expect_true(DBI::dbIsValid(res))
+  expect_warning(DBI::dbDisconnect(d))
+  expect_false(DBI::dbIsValid(res))
+  expect_error(DBI::dbFetch(res), class = "zuspark_error")
+  expect_error(DBI::dbHasCompleted(res), class = "zuspark_error")
+  # A query on the closed connection is an error, and has no open result
+  # to close.
+  expect_no_warning(
+    expect_error(DBI::dbSendQuery(d, "SELECT 1 AS a"), class = "zuspark_session_error")
+  )
+
+  # spark_disconnect() closes it too; a cleared result is no warning.
+  d2 <- DBI::dbConnect(spark_driver(), con = fake_connect())
+  res2 <- DBI::dbSendQuery(d2, "SELECT 1 AS a")
+  expect_true(spark_disconnect(d2))
+  expect_false(DBI::dbIsValid(res2))
+  expect_error(DBI::dbFetch(res2), class = "zuspark_error")
+  d3 <- DBI::dbConnect(spark_driver(), con = fake_connect())
+  DBI::dbClearResult(DBI::dbSendQuery(d3, "SELECT 1 AS a"))
+  expect_no_warning(DBI::dbDisconnect(d3))
+})
+
+test_that("an open DBI result stays open when the next query or statement fails (#146)", {
+  skip_if_not_installed("DBI")
+  local_fake_spark(hooks = list(ExecutePlan = function(request, default) {
+    command <- request$plan$command$sql_command
+    sql <- command$input$sql$query %||% command$sql %||% ""
+    if (grepl("no_such_table", sql, fixed = TRUE)) list(spark_status_condition()) else default()
+  }))
+  d <- DBI::dbConnect(spark_driver(), con = fake_connect())
+  res <- DBI::dbSendQuery(d, "SELECT 1 AS a")
+  expect_no_warning(
+    expect_error(DBI::dbSendQuery(d, "SELECT * FROM no_such_table"), class = "zuspark_sql_error")
+  )
+  expect_no_warning(
+    expect_error(DBI::dbSendStatement(d, "DROP TABLE no_such_table"), class = "zuspark_sql_error")
+  )
+  expect_true(DBI::dbIsValid(res))
+  expect_identical(DBI::dbFetch(res), data.frame(a = 1L))
+
+  # One that runs closes it, with a warning, and is open itself.
+  expect_warning(res2 <- DBI::dbSendQuery(d, "SELECT 2 AS a"))
+  expect_false(DBI::dbIsValid(res))
+  expect_true(DBI::dbIsValid(res2))
+  expect_identical(DBI::dbFetch(res2), data.frame(a = 1L))
+})
