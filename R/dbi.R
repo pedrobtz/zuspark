@@ -178,8 +178,12 @@ spark_literals <- function(x, type = spark_data_type(x)) {
   } else if (is.integer(x)) {
     as.character(x)
   } else {
-    # One value at a time: format() would choose one notation for all.
-    out <- sprintf("%.17g", x)
+    # One value at a time: format() would choose one notation for all. The
+    # D makes it a DOUBLE literal: without it Spark reads -0 as the integer
+    # 0 and 0.5 as a DECIMAL (#143). A cast to DECIMAL is written from the
+    # shortest exact text instead, since a double's 17 digits are noise
+    # there.
+    out <- if (is_decimal_type(type)) decimal_text(x) else paste0(sprintf("%.17g", x), "D")
     out[is.nan(x)] <- "'NaN'"
     out[x %in% Inf] <- "'Infinity'"
     out[x %in% -Inf] <- "'-Infinity'"
@@ -188,6 +192,31 @@ spark_literals <- function(x, type = spark_data_type(x)) {
   }
   text[missing] <- "NULL"
   sprintf("CAST(%s AS %s)", text, type)
+}
+
+# Spark's names for DECIMAL: DECIMAL(p,s), DEC and NUMERIC.
+is_decimal_type <- function(type) {
+  grepl("^\\s*(DECIMAL|DEC|NUMERIC)\\b", type, ignore.case = TRUE, perl = TRUE)
+}
+
+# Doubles as the shortest plain digits that read back as each, with 15 to
+# 17 significant digits, and no exponent, which would make Spark read a
+# DOUBLE. sprintf() keeps "." whatever OutDec says.
+decimal_text <- function(x) {
+  vapply(x, function(v) {
+    if (!is.finite(v)) {
+      return(NA_character_)
+    }
+    for (digits in 15:17) {
+      exponent <- as.integer(sub("^.*e", "", sprintf("%.*e", digits - 1L, v)))
+      text <- sprintf("%.*f", max(0L, digits - 1L - exponent), v)
+      if (digits == 17L || as.numeric(text) == v) break
+    }
+    if (grepl(".", text, fixed = TRUE)) {
+      text <- sub("\\.?0+$", "", text)
+    }
+    text
+  }, character(1))
 }
 
 # A data frame as a SELECT: its rows as VALUES, or no rows with its types.

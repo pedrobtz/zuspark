@@ -953,6 +953,12 @@ any of them.
   without it), because loading bit64 from zuspark would change how zuarrow
   converts every later `BIGINT`, and bit64 is not a dependency; its NA is
   the bit pattern of -2^63, as in bit64.
+  *Decided 2026-12-23 (#143):* a double is written with a `D` suffix
+  (`-0D`, `0.10000000000000001D`), the issue's choice over an exponent,
+  because Spark reads a literal with neither as an integer or a DECIMAL,
+  losing the sign of -0; a double cast to a DECIMAL `field.types` is
+  written as the shortest plain digits (15 to 17 significant) that read
+  back as it, so that 0.1 is stored as 0.1, not 0.10000000000000001.
 - **D6 (C).** Results are `zuarrow` handles first and data frames
   second; `spark_collect()` is `arrow_to_r()` over `spark_fetch()`.
 - **D7 (C).** Server floor 3.5.0. Spark 3.4 lacks `Interrupt` and

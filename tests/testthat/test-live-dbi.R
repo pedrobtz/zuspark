@@ -218,3 +218,23 @@ test_that("live: a matrix column is refused, and an AsIs list of raw is one valu
   expect_identical(nrow(back), 2L)
   expect_identical(back$b, list(as.raw(1), NULL))
 })
+
+test_that("live: -0 keeps its sign as a DOUBLE, and DECIMAL field.types get exact digits (#143)", {
+  con <- local_live_dbi()
+  d <- c(-0, 0.1, 0.3, 1 / 3, -2.5)
+  df <- data.frame(i = seq_along(d), d = d, x = d)
+  DBI::dbWriteTable(
+    con, "zuspark_live_zero", df,
+    temporary = TRUE, overwrite = TRUE, field.types = c(x = "DECIMAL(38,20)")
+  )
+  back <- DBI::dbGetQuery(con, "SELECT d, CAST(x AS STRING) AS x FROM zuspark_live_zero ORDER BY i")
+  expect_identical(back$d, d)
+  expect_identical(1 / back$d[[1]], -Inf)
+  expect_identical(back$x[-1], c(
+    "0.10000000000000000000", "0.30000000000000000000", "0.33333333333333330000", "-2.50000000000000000000"
+  ))
+  expect_identical(as.numeric(back$x[[1]]), 0)
+
+  got <- DBI::dbGetQuery(con, paste("SELECT", DBI::dbQuoteLiteral(con, -0), "AS v"))$v
+  expect_identical(1 / got, -Inf)
+})

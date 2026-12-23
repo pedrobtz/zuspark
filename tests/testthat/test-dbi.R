@@ -15,7 +15,7 @@ test_that("R vectors become Spark types and cast literals", {
     c("BOOLEAN", "INT", "DOUBLE", "STRING", "DATE", "TIMESTAMP", "STRING", "BINARY")
   )
   expect_identical(spark_literals(c(1L, NA)), c("CAST(1 AS INT)", "CAST(NULL AS INT)"))
-  expect_identical(spark_literals(100000), "CAST(100000 AS DOUBLE)")
+  expect_identical(spark_literals(100000), "CAST(100000D AS DOUBLE)")
   expect_identical(spark_literals(c(TRUE, NA)), c("CAST(TRUE AS BOOLEAN)", "CAST(NULL AS BOOLEAN)"))
   expect_identical(spark_literals(as.Date("2026-11-07")), "CAST('2026-11-07' AS DATE)")
   expect_identical(spark_literals(list(as.raw(c(0xca, 0xfe)))), "CAST(X'cafe' AS BINARY)")
@@ -112,7 +112,7 @@ test_that("literals: doubles one at a time, specials, instants, integer64 and NU
     spark_literals(c(Inf, -Inf, NaN, NA, 1e-300, 0.1)),
     c(
       "CAST('Infinity' AS DOUBLE)", "CAST('-Infinity' AS DOUBLE)", "CAST('NaN' AS DOUBLE)",
-      "CAST(NULL AS DOUBLE)", sprintf("CAST(%.17g AS DOUBLE)", 1e-300), sprintf("CAST(%.17g AS DOUBLE)", 0.1)
+      "CAST(NULL AS DOUBLE)", sprintf("CAST(%.17gD AS DOUBLE)", 1e-300), sprintf("CAST(%.17gD AS DOUBLE)", 0.1)
     )
   )
   # Each value alone: a large neighbour doesn't change another's notation.
@@ -413,4 +413,121 @@ test_that("a matrix column is refused, not written as extra rows (#151)", {
   expect_error(DBI::dbWriteTable(con, "t", with_column(matrix(1:4, 2)), temporary = TRUE), class = "zuspark_error")
   expect_error(DBI::dbAppendTable(con, "t", with_column(matrix(1:4, 2))), class = "zuspark_error")
   expect_identical(calls$methods, c("Config", "AnalyzePlan"))
+})
+
+# The number inside one literal, such as "-0D" from "CAST(-0D AS DOUBLE)".
+literal_number <- function(literal) {
+  sub(" AS .*$", "", sub("^CAST\\(", "", literal))
+}
+
+test_that("doubles are DOUBLE literals, -0 included, and read back as the same double (#143)", {
+  expect_identical(spark_literals(-0), "CAST(-0D AS DOUBLE)")
+  expect_identical(
+    spark_literals(c(0.1, 100000, 1e300, 1234567.891, 5e-324)),
+    c(
+      "CAST(0.10000000000000001D AS DOUBLE)", "CAST(100000D AS DOUBLE)",
+      "CAST(1.0000000000000006e+300D AS DOUBLE)", "CAST(1234567.8910000001D AS DOUBLE)",
+      "CAST(4.9406564584124654e-324D AS DOUBLE)"
+    )
+  )
+  # Every double is a DOUBLE literal: without the D a literal is a DECIMAL
+  # to Spark, or an integer, which has no -0. Its 17 significant digits
+  # are C's guarantee of reading back as the same double; R's own parser
+  # is not exact past 15 digits on every platform, so the read-back check
+  # is near, and exact only for the zeros' signs.
+  set.seed(143)
+  x <- c(-0, 0, .Machine$double.xmax, -.Machine$double.xmin, 2^53 + 2, stats::rnorm(200) * 10^stats::runif(200, -300, 300))
+  numbers <- literal_number(spark_literals(x))
+  expect_true(all(grepl("^-?[0-9]+(\\.[0-9]+)?(e[-+][0-9]+)?D$", numbers)))
+  expect_identical(numbers, paste0(sprintf("%.17g", x), "D"))
+  back <- as.numeric(sub("D$", "", numbers))
+  expect_identical(1 / back[1:2], c(-Inf, Inf))
+  expect_equal(back[-3], x[-3])
+})
+
+test_that("a double cast to DECIMAL is written from its shortest exact text (#143)", {
+  x <- c(0.1, 0.3, 1 / 3, -2.5, 1e20, 123456789.123, NA, 1e-5, 0, 2^53 + 2)
+  expect_identical(
+    spark_literals(x, "DECIMAL(38,20)"),
+    sprintf("CAST(%s AS DECIMAL(38,20))", c(
+      "0.1", "0.3", "0.3333333333333333", "-2.5", "100000000000000000000", "123456789.123", "NULL",
+      "0.00001", "0", "9007199254740994"
+    ))
+  )
+  for (type in c("decimal(10, 2)", "NUMERIC(5,1)", "DEC(3)", " Decimal")) {
+    expect_identical(spark_literals(0.1, type), sprintf("CAST(0.1 AS %s)", type))
+  }
+  expect_match(
+    spark_values_select(data.frame(x = c(0.1, 0.3)), types = c(x = "DECIMAL(38,20)")),
+    "(CAST(0.1 AS DECIMAL(38,20))), (CAST(0.3 AS DECIMAL(38,20)))",
+    fixed = TRUE
+  )
+  # Plain digits, no exponent (which Spark would read as a double), and
+  # the same double when read back (near: see above for R's parser).
+  set.seed(1430)
+  y <- stats::rnorm(200) * 10^stats::runif(200, -10, 25)
+  numbers <- literal_number(spark_literals(y, "DECIMAL(38,10)"))
+  expect_true(all(grepl("^-?[0-9]+(\\.[0-9]+)?$", numbers)))
+  expect_equal(as.numeric(numbers), y)
+  # A cast to a type other than DECIMAL keeps the double literal.
+  expect_identical(spark_literals(0.1, "FLOAT"), "CAST(0.10000000000000001D AS FLOAT)")
+})
+
+# Every kind of value DBI writes, and the literal text it must become.
+literal_matrix <- function() {
+  t <- as.POSIXct(c("2026-11-07 12:00:00", NA), tz = "UTC") + c(0.5, 0)
+  list(
+    list(
+      c("a", "it's", "back\\slash", "${x}", NA, "a much longer string than the others"),
+      c(
+        "'a'", "'it\\'s'", "'back\\\\slash'", "'\\u0024{x}'", "NULL", "'a much longer string than the others'"
+      ),
+      "STRING"
+    ),
+    list(factor(c("b", "a", NA)), c("'b'", "'a'", "NULL"), "STRING"),
+    list(
+      c(-0, 0.1, 1234567.891, 100000, 1e-300, NA, NaN, Inf, -Inf),
+      c(
+        "-0D", "0.10000000000000001D", "1234567.8910000001D", "100000D", "9.9999999999999936e-301D",
+        "NULL", "'NaN'", "'Infinity'", "'-Infinity'"
+      ),
+      "DOUBLE"
+    ),
+    list(c(12345678L, -1L, NA), c("12345678", "-1", "NULL"), "INT"),
+    list(c(TRUE, FALSE, NA), c("TRUE", "FALSE", "NULL"), "BOOLEAN"),
+    list(as.Date(c("2026-11-07", NA)), c("'2026-11-07'", "NULL"), "DATE"),
+    list(t, c("timestamp_micros(1794052800500000)", "NULL"), "TIMESTAMP"),
+    list(as.POSIXlt(t, tz = "Asia/Kolkata"), c("timestamp_micros(1794052800500000)", "NULL"), "TIMESTAMP"),
+    list(integer64_from_hex(c("4000000000000000", "8000000000000000")), c("4611686018427387904", "NULL"), "BIGINT"),
+    list(list(as.raw(c(0xca, 0xfe)), NULL), c("X'cafe'", "NULL"), "BINARY")
+  )
+}
+
+check_literal_matrix <- function() {
+  for (case in literal_matrix()) {
+    expect_identical(spark_data_type(case[[1]]), case[[3]])
+    expect_identical(spark_literals(case[[1]]), sprintf("CAST(%s AS %s)", case[[2]], case[[3]]))
+  }
+  expect_identical(
+    spark_literals(c(0.1, 1 / 3, 12345678.9), "DECIMAL(38,20)"),
+    sprintf("CAST(%s AS DECIMAL(38,20))", c("0.1", "0.3333333333333333", "12345678.9"))
+  )
+  df <- data.frame(s = c("a", "it's a longer one"), d = c(-0, 12345678.9), stringsAsFactors = FALSE)
+  df$t <- as.POSIXlt(as.POSIXct(c("2026-11-07 12:00:00", "1970-01-01 00:00:00"), tz = "UTC"))
+  expect_identical(
+    spark_values_select(df, types = c(d = "DECIMAL(10,1)")),
+    paste0(
+      "SELECT * FROM VALUES ",
+      "(CAST('a' AS STRING), CAST(-0 AS DECIMAL(10,1)), CAST(timestamp_micros(1794052800000000) AS TIMESTAMP)), ",
+      "(CAST('it\\'s a longer one' AS STRING), CAST(12345678.9 AS DECIMAL(10,1)), CAST(timestamp_micros(0) AS TIMESTAMP)) ",
+      "AS t(`s`, `d`, `t`)"
+    )
+  )
+}
+
+test_that("the value matrix becomes the same literals, in a hostile session too (#124, #126, #127, #143)", {
+  check_literal_matrix()
+  withr::local_options(OutDec = ",", scipen = -5, digits = 3)
+  withr::local_locale(c(LC_COLLATE = "C", LC_CTYPE = "C", LC_TIME = "C"))
+  check_literal_matrix()
 })
